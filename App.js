@@ -1,147 +1,168 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useMemo } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { 
   StyleSheet, 
   Text, 
   View, 
-  TextInput, 
+  TextInput,
   TouchableOpacity, 
   ScrollView,
-  FlatList,
   Animated,
   KeyboardAvoidingView,
-  Platform
+  Platform,
+  ActivityIndicator
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 
-// 部门列表
-const departments = ['技术部', '产品部', '市场部', '设计部'];
+// 导入自定义组件
+import AuthScreen from './components/AuthScreen';
+import FileCard from './components/FileCard';
+import DepartmentFilter from './components/DepartmentFilter';
+import TabContent from './components/TabContent';
+import BottomNav from './components/BottomNav';
 
-// 模拟文件数据
-const mockFiles = [
-  {
-    id: 1,
-    name: '项目文档.pdf',
-    type: 'pdf',
-    size: '3.5 MB',
-    modified: '2分钟前',
-    icon: '📄',
-    color: '#F97316',
-    department: '技术部'
-  },
-  {
-    id: 2,
-    name: '产品设计稿.fig',
-    type: 'fig',
-    size: '12.8 MB',
-    modified: '1小时前',
-    icon: '🎨',
-    color: '#A855F7',
-    department: '设计部'
-  },
-  {
-    id: 3,
-    name: '会议记录.docx',
-    type: 'docx',
-    size: '1.2 MB',
-    modified: '昨天',
-    icon: '📝',
-    color: '#3B82F6',
-    department: '产品部'
-  },
-  {
-    id: 4,
-    name: '照片.jpg',
-    type: 'jpg',
-    size: '5.6 MB',
-    modified: '3天前',
-    icon: '🖼️',
-    color: '#10B981',
-    department: '市场部'
-  },
-  {
-    id: 5,
-    name: '演示视频.mp4',
-    type: 'mp4',
-    size: '45.2 MB',
-    modified: '1周前',
-    icon: '🎬',
-    color: '#EF4444',
-    department: '市场部'
-  },
-  {
-    id: 6,
-    name: '技术文档.md',
-    type: 'md',
-    size: '8.9 MB',
-    modified: '2周前',
-    icon: '💻',
-    color: '#3B82F6',
-    department: '技术部'
-  },
-  {
-    id: 7,
-    name: '代码文件.js',
-    type: 'js',
-    size: '0.8 MB',
-    modified: '1个月前',
-    icon: '💻',
-    color: '#3B82F6',
-    department: '技术部'
-  },
-  {
-    id: 8,
-    name: '市场调研.xlsx',
-    type: 'xlsx',
-    size: '2.4 MB',
-    modified: '1个月前',
-    icon: '📊',
-    color: '#10B981',
-    department: '市场部'
-  },
-  {
-    id: 9,
-    name: '产品需求.docx',
-    type: 'docx',
-    size: '1.5 MB',
-    modified: '1周前',
-    icon: '📝',
-    color: '#3B82F6',
-    department: '产品部'
-  },
-  {
-    id: 10,
-    name: 'UI设计稿.fig',
-    type: 'fig',
-    size: '15.2 MB',
-    modified: '3天前',
-    icon: '🎨',
-    color: '#A855F7',
-    department: '设计部'
-  }
-];
+// 导入模拟数据
+import { mockFiles, departments } from './data/mockData';
+
 
 export default function App() {
-  // 登录/注册状态
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [isLoginMode, setIsLoginMode] = useState(true);
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [name, setName] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [emailError, setEmailError] = useState('');
-  const [passwordError, setPasswordError] = useState('');
+  // 认证相关状态
+  const [authState, setAuthState] = useState({
+    isLoggedIn: false,
+    isLoginMode: true,
+    email: '',
+    password: '',
+    name: '',
+    showPassword: false,
+    emailError: '',
+    passwordError: '',
+    userDepartment: '技术部'
+  });
   
-  // 用户部门信息
-  const [userDepartment, setUserDepartment] = useState('财务部'); // 修改为财务部
-  const [selectedDepartment, setSelectedDepartment] = useState('全部部门'); // 修改为全部部门
+  // 应用界面状态
+  const [uiState, setUiState] = useState({
+    showBottomSheet: false,
+    selectedFile: null,
+    showNavigationMenu: false,
+    selectedTab: 'community',
+    searchText: '',
+    selectedDepartment: '全部部门'
+  });
   
-  // 应用状态
-  const [showBottomSheet, setShowBottomSheet] = useState(false);
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [showNavigationMenu, setShowNavigationMenu] = useState(false);
+  // 解构状态以便使用
+  const {
+    isLoggedIn,
+    isLoginMode,
+    email,
+    password,
+    name,
+    showPassword,
+    emailError,
+    passwordError,
+    userDepartment
+  } = authState;
   
+  const {
+    showBottomSheet,
+    selectedFile,
+    showNavigationMenu,
+    selectedTab,
+    searchText,
+    selectedDepartment
+  } = uiState;
+  // 定义专业分类数据 (使用 useMemo 缓存静态数据)
+  const professions = useMemo(() => [
+    {
+      id: 1,
+      name: '采煤',
+      description: '采煤工艺与技术交流',
+      discussions: '2.3k',
+      followers: '5.8k',
+      iconName: 'rock',
+      iconBgColor: '#1E293B',
+      iconTextColor: '#FFFFFF'
+    },
+    {
+      id: 2,
+      name: '掘进',
+      description: '掘进技术与装备分享',
+      discussions: '1.8k',
+      followers: '4.2k',
+      iconName: 'hammer',
+      iconBgColor: '#EF4444',
+      iconTextColor: '#FFFFFF'
+    },
+    {
+      id: 3,
+      name: '机电',
+      description: '机电设备维护与管理',
+      discussions: '1.5k',
+      followers: '3.9k',
+      iconName: 'cog',
+      iconBgColor: '#6366F1',
+      iconTextColor: '#FFFFFF'
+    },
+    {
+      id: 4,
+      name: '运输',
+      description: '运输系统优化与安全',
+      discussions: '1.2k',
+      followers: '3.1k',
+      iconName: 'truck',
+      iconBgColor: '#10B981',
+      iconTextColor: '#FFFFFF'
+    },
+    {
+      id: 5,
+      name: '通风',
+      description: '通风系统监测与管理',
+      discussions: '980',
+      followers: '2.7k',
+      iconName: 'weather-windy',
+      iconBgColor: '#06B6D4',
+      iconTextColor: '#FFFFFF'
+    },
+    {
+      id: 6,
+      name: '安监',
+      description: '安全监控与应急处理',
+      discussions: '1.6k',
+      followers: '4.5k',
+      iconName: 'security',
+      iconBgColor: '#F59E0B',
+      iconTextColor: '#FFFFFF'
+    }
+  ], []);
+  // 动画值
+  const tabOpacity = useRef(new Animated.Value(1)).current;
+  const tabScale = useRef(new Animated.Value(1)).current;
+  
+  // 优化的tab切换动画
+  const handleTabChange = useCallback((tab) => {
+    if (tab === selectedTab) return;
+    
+    const animationConfig = {
+      duration: 150,
+      useNativeDriver: true,
+    };
+
+    // 同时执行淡出淡入动画
+    Animated.sequence([
+      // 淡出
+      Animated.parallel([
+        Animated.timing(tabOpacity, { toValue: 0, ...animationConfig }),
+        Animated.timing(tabScale, { toValue: 0.95, ...animationConfig }),
+      ]),
+      // 切换tab
+      Animated.timing(tabOpacity, { toValue: 1, ...animationConfig }).start(() => {
+        setUiState(prev => ({ ...prev, selectedTab: tab }));
+      }),
+      Animated.timing(tabScale, { toValue: 1, ...animationConfig }),
+    ]).start();
+  }, [selectedTab, tabOpacity, tabScale]);
+
   // 模拟用户最近的文件操作数据
   const recentFiles = [
     { id: 1, name: '2023年度财务报表.xlsx', type: 'excel', action: '阅览', date: '2023-12-15' },
@@ -158,130 +179,100 @@ export default function App() {
     { id: 2, name: '季度销售数据.xlsx', type: 'excel', date: '2023-11-15' },
   ];
   
-  // 动画值
-  const fadeAnim = useRef(new Animated.Value(1)).current;
-  const scaleAnim = useRef(new Animated.Value(1)).current;
-  const contentScale = useRef(new Animated.Value(1)).current;
+  // 导航菜单动画
   const contentTranslateX = useRef(new Animated.Value(0)).current;
   
-  // 切换导航菜单
+  // 切换导航菜单 (使用 useCallback 优化)
   const toggleNavigationMenu = useCallback(() => {
-    const newState = !showNavigationMenu;
-    setShowNavigationMenu(newState);
-    
-    // 动画效果 - 只保留平移动画
-    Animated.timing(contentTranslateX, {
-      toValue: newState ? 200 : 0,
-      duration: 300,
-      useNativeDriver: true,
-    }).start();
-  }, [showNavigationMenu, contentTranslateX]);
-
-  // 过滤文件
-  const filteredFiles = mockFiles.filter(file => {
-    // 按部门筛选
-    const matchesDepartment = selectedDepartment === '全部部门' || file.department === selectedDepartment;
-    
-    // 按搜索关键词筛选
-    const matchesSearch = searchQuery === '' || file.name.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    return matchesDepartment && matchesSearch;
-  });
-
-  // 处理文件操作
-  const handleFileAction = (file) => {
-    setSelectedFile(file);
-    setShowBottomSheet(true);
-  };
-  
-  // 登录/注册功能
-  const validateForm = () => {
-    let isValid = true;
-    
-    // 验证邮箱
-    if (!email || !email.includes('@')) {
-      setEmailError('请输入有效的邮箱地址');
-      isValid = false;
-    } else {
-      setEmailError('');
-    }
-    
-    // 验证密码
-    if (!password || password.length < 6) {
-      setPasswordError('密码长度不能少于6位');
-      isValid = false;
-    } else {
-      setPasswordError('');
-    }
-    
-    return isValid;
-  };
-  
-  const handleAuth = () => {
-    if (validateForm()) {
-      // 随机分配部门（实际应用中应从服务器获取）
-      const randomDepartment = departments[Math.floor(Math.random() * departments.length)];
-      setUserDepartment(randomDepartment);
-      setSelectedDepartment(randomDepartment);
+    setUiState(prev => {
+      const newState = !prev.showNavigationMenu;
       
-      // 执行登录/注册动画
-      Animated.sequence([
-        Animated.parallel([
-          Animated.timing(fadeAnim, {
-            toValue: 0,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(scaleAnim, {
-            toValue: 1.1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-        ]),
-        Animated.delay(100),
-        Animated.parallel([
-          Animated.timing(fadeAnim, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-          Animated.timing(scaleAnim, {
-            toValue: 1,
-            duration: 300,
-            useNativeDriver: true,
-          }),
-        ]),
-      ]).start(() => {
-        setIsLoggedIn(true);
-      });
-    }
-  };
-  
-  const toggleAuthMode = () => {
-    setIsLoginMode(!isLoginMode);
-    setEmail('');
-    setPassword('');
-    setName('');
-    setEmailError('');
-    setPasswordError('');
-  };
-  
-  // 检查用户是否对文件有操作权限
-  const hasPermission = (file) => {
-    // 同一部门用户有完全权限，不同部门用户只能阅览
-    return file.department === userDepartment;
-  };
-  
-  const handleLogout = () => {
-    setIsLoggedIn(false);
-    setIsLoginMode(true);
-  };
+      // 动画效果 - 只保留平移动画
+      Animated.timing(contentTranslateX, {
+        toValue: newState ? 200 : 0,
+        duration: 300,
+        useNativeDriver: true,
+      }).start();
+      
+      return {
+        ...prev,
+        showNavigationMenu: newState
+      };
+    });
+  }, [contentTranslateX]);
 
-  // 关闭底部弹窗
-  const closeBottomSheet = () => {
-    setShowBottomSheet(false);
-    setSelectedFile(null);
-  };
+  // 过滤文件 (使用 useMemo 优化，只有依赖项变化时才重新计算)
+  const filteredFiles = useMemo(() => {
+    return mockFiles.filter(file => {
+      // 按部门筛选
+      const matchesDepartment = selectedDepartment === '全部部门' || file.department === selectedDepartment;
+      
+      // 按搜索关键词筛选
+      const matchesSearch = searchText === '' || file.name.toLowerCase().includes(searchText.toLowerCase());
+      
+      return matchesDepartment && matchesSearch;
+    });
+  }, [selectedDepartment, searchText, mockFiles]);
+
+  // 处理文件操作 (使用 useCallback 优化)
+  const handleFileAction = useCallback((file) => {
+    setUiState(prev => ({
+      ...prev,
+      showBottomSheet: true,
+      selectedFile: file
+    }));
+  }, []);
+  
+  // 处理登录/注册 (使用 useCallback 优化)
+  const handleAuth = useCallback((email, password) => {
+    // 模拟登录/注册
+    // 随机分配部门（实际应用中应从服务器获取）
+    const randomDepartment = departments[Math.floor(Math.random() * departments.length)];
+    
+    // 更新状态
+    setAuthState(prev => ({
+      ...prev,
+      isLoggedIn: true,
+      userDepartment: randomDepartment
+    }));
+    
+    setUiState(prev => ({
+      ...prev,
+      selectedDepartment: randomDepartment
+    }));
+  }, [departments]);
+  
+  // 切换认证模式 (使用 useCallback 优化)
+  const toggleAuthMode = useCallback(() => {
+    setAuthState(prev => ({
+      ...prev,
+      isLoginMode: !prev.isLoginMode
+    }));
+  }, []);
+  
+  // 检查用户是否对文件有操作权限 (使用 useCallback 优化)
+  const hasPermission = useCallback((file) => {
+    // 同一部门用户有完全权限，不同部门用户只能阅览
+    return file.department === authState.userDepartment;
+  }, [authState.userDepartment]);
+  
+  // 处理退出登录 (使用 useCallback 优化)
+  const handleLogout = useCallback(() => {
+    setAuthState(prev => ({
+      ...prev,
+      isLoggedIn: false,
+      isLoginMode: true
+    }));
+  }, []);
+
+  // 关闭底部弹窗 (使用 useCallback 优化)
+  const closeBottomSheet = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showBottomSheet: false,
+      selectedFile: null
+    }));
+  }, []);
 
   // 渲染文件项
   const renderFileItem = ({ item }) => (
@@ -317,138 +308,17 @@ export default function App() {
 
 
 
-  // 渲染登录/注册界面
-  const renderAuthScreen = () => (
-    <KeyboardAvoidingView 
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={styles.authContainer}
-    >
-      <StatusBar style="light" />
-      
-      {/* 渐变背景 */}
-      <View style={styles.gradientBackground}>
-        <View style={styles.gradientOverlay} />
-      </View>
-      
-      {/* 登录/注册表单 */}
-      <Animated.View 
-        style={[
-          styles.authCard,
-          {
-            opacity: fadeAnim,
-            transform: [{ scale: scaleAnim }],
-          },
-        ]}
-      >
-        <Text style={styles.authTitle}>
-          {isLoginMode ? '欢迎回来' : '创建账户'}
-        </Text>
-        
-        <Text style={styles.authSubtitle}>
-          {isLoginMode ? '登录以访问您的文件' : '加入我们，开始管理您的文件'}
-        </Text>
-        
-        {/* 姓名输入（仅注册） */}
-        {!isLoginMode && (
-          <View style={styles.inputContainer}>
-            <TextInput
-              style={styles.input}
-              placeholder="姓名"
-              placeholderTextColor="#9CA3AF"
-              value={name}
-              onChangeText={setName}
-            />
-          </View>
-        )}
-        
-        {/* 邮箱输入 */}
-        <View style={styles.inputContainer}>
-          <TextInput
-            style={styles.input}
-            placeholder="邮箱"
-            placeholderTextColor="#9CA3AF"
-            keyboardType="email-address"
-            autoCapitalize="none"
-            value={email}
-            onChangeText={setEmail}
-          />
-          {emailError ? (
-            <Text style={styles.errorText}>{emailError}</Text>
-          ) : null}
-        </View>
-        
-        {/* 密码输入 */}
-        <View style={styles.inputContainer}>
-          <View style={styles.passwordContainer}>
-            <TextInput
-              style={styles.passwordInput}
-              placeholder="密码"
-              placeholderTextColor="#9CA3AF"
-              secureTextEntry={!showPassword}
-              value={password}
-              onChangeText={setPassword}
-            />
-            <TouchableOpacity
-              onPress={() => setShowPassword(!showPassword)}
-              style={styles.eyeIcon}
-            >
-              <Text style={styles.eyeIconText}>
-                {showPassword ? '👁️' : '👁️‍🗨️'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-          {passwordError ? (
-            <Text style={styles.errorText}>{passwordError}</Text>
-          ) : null}
-        </View>
-        
-        {/* 登录/注册按钮 */}
-        <TouchableOpacity 
-          style={styles.authButton}
-          onPress={handleAuth}
-        >
-          <Text style={styles.authButtonText}>
-            {isLoginMode ? '登录' : '注册'}
-          </Text>
-        </TouchableOpacity>
-        
-        {/* 切换模式 */}
-        <View style={styles.modeSwitch}>
-          <Text style={styles.modeSwitchText}>
-            {isLoginMode ? '还没有账户？' : '已有账户？'}
-          </Text>
-          <TouchableOpacity onPress={toggleAuthMode}>
-            <Text style={styles.modeSwitchLink}>
-              {isLoginMode ? '立即注册' : '立即登录'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-        
-        {/* 分隔线 */}
-        <View style={styles.divider}>
-          <View style={styles.dividerLine} />
-          <Text style={styles.dividerText}>或</Text>
-          <View style={styles.dividerLine} />
-        </View>
-        
-        {/* 社交媒体登录 */}
-        <View style={styles.socialButtons}>
-          <TouchableOpacity style={styles.socialButton}>
-            <Text style={styles.socialIcon}>📱</Text>
-            <Text style={styles.socialText}>Apple</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.socialButton}>
-            <Text style={styles.socialIcon}>🔵</Text>
-            <Text style={styles.socialText}>Facebook</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.socialButton}>
-            <Text style={styles.socialIcon}>🟢</Text>
-            <Text style={styles.socialText}>Google</Text>
-          </TouchableOpacity>
-        </View>
-      </Animated.View>
-    </KeyboardAvoidingView>
-  );
+  // 使用组件化的登录/注册屏幕
+  const renderAuthScreen = useCallback(() => {
+    return (
+      <AuthScreen
+        isLoginMode={authState.isLoginMode}
+        onModeChange={toggleAuthMode}
+        onLogin={handleAuth}
+        onRegister={handleAuth}
+      />
+    );
+  }, [authState.isLoginMode, toggleAuthMode, handleAuth]);
   
   return (
       <SafeAreaView style={styles.container}>
@@ -499,30 +369,24 @@ export default function App() {
 
             {/* 主内容区域 */}
             <View style={styles.contentArea}>
-              <View style={styles.welcomeSection}>
-                <Text style={styles.welcomeText}>{name}，你好</Text>
-                <Text style={styles.questionText}>需要我为你做些什么？</Text>
-              </View>
-              
-              <View style={styles.quickActions}>
-                <TouchableOpacity style={styles.actionButton}>
-                  <Text style={styles.actionButtonIcon}>🍌</Text>
-                  <Text style={styles.actionButtonText}>制作图片</Text>
-                </TouchableOpacity>
-                
-                <TouchableOpacity style={styles.actionButton}>
-                  <Text style={styles.actionButtonText}>随便写点什么</Text>
-                </TouchableOpacity>
-                
-                <TouchableOpacity style={styles.actionButton}>
-                  <Text style={styles.actionButtonText}>构思想法</Text>
-                </TouchableOpacity>
-                
-                <TouchableOpacity style={styles.actionButton}>
-                  <Text style={styles.actionButtonText}>Deep Research</Text>
-                </TouchableOpacity>
-              </View>
+              {/* 使用TabContent组件替代原有的tab内容实现 */}
+              <TabContent 
+                selectedTab={uiState.selectedTab}
+                searchText={uiState.searchText}
+                setSearchText={(text) => setUiState(prev => ({ ...prev, searchText: text }))}
+                selectedDepartment={uiState.selectedDepartment}
+                onDepartmentChange={(department) => setUiState(prev => ({ ...prev, selectedDepartment: department }))}
+                onFileAction={handleFileAction}
+                filteredFiles={filteredFiles}
+                userDepartment={authState.userDepartment}
+              />
             </View>
+
+            {/* 底部导航栏 */}
+            <BottomNav 
+              selectedTab={uiState.selectedTab}
+              onTabChange={handleTabChange}
+            />
           </Animated.View>
         )}
         <StatusBar style="dark" />
@@ -1142,5 +1006,198 @@ const styles = StyleSheet.create({
   },
   sheetActionDangerText: {
     color: '#EF4444',
+  },
+  // Tab内容样式
+  tabContent: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+  },
+  tabTitle: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#1F2937',
+    marginBottom: 8,
+  },
+  tabDescription: {
+    fontSize: 14,
+    color: '#6B7280',
+    marginBottom: 20,
+    textAlign: 'center',
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#111827',
+    marginBottom: 15,
+    alignSelf: 'flex-start',
+  },
+  professionGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    width: '100%',
+    marginTop: 10,
+  },
+  professionCard: {
+    width: '48%',
+    backgroundColor: '#FFFFFF',
+    padding: 20,
+    borderRadius: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  professionIconCircle: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  professionCardTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#1F2937',
+    marginBottom: 4,
+  },
+  professionCardDescription: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  // 搜索栏样式
+  searchContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
+    paddingHorizontal: 15,
+    marginBottom: 20,
+    width: '100%',
+  },
+  searchIcon: {
+    fontSize: 20,
+    color: '#9CA3AF',
+    marginRight: 10,
+  },
+  professionIcon: {
+    fontSize: 24,
+    color: '#FFFFFF',
+  },
+  sheetAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    padding: 16,
+    borderRadius: 12,
+    marginBottom: 8,
+  },
+  sheetActionIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  sheetActionIconText: {
+    fontSize: 20,
+  },
+  sheetActionText: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: '500',
+    color: '#1F2937',
+  },
+  sheetActionDangerText: {
+    color: '#EF4444',
+  },
+  // Tab内容样式
+  tabContent: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+  },
+  tabTitle: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#1F2937',
+    marginBottom: 8,
+  },
+  tabDescription: {
+    fontSize: 14,
+    color: '#6B7280',
+    marginBottom: 20,
+    textAlign: 'center',
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#111827',
+    marginBottom: 15,
+    alignSelf: 'flex-start',
+  },
+  professionGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    width: '100%',
+    marginTop: 10,
+  },
+  professionCard: {
+    width: '48%',
+    backgroundColor: '#FFFFFF',
+    padding: 20,
+    borderRadius: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  professionIconCircle: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  professionCardTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#1F2937',
+    marginBottom: 4,
+  },
+  professionCardDescription: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  // 搜索栏样式
+  searchContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
+    paddingHorizontal: 15,
+    marginBottom: 20,
+    width: '100%',
+  },
+  searchIcon: {
+    fontSize: 20,
+    color: '#9CA3AF',
+    marginRight: 10,
+  },
+  professionIcon: {
+    fontSize: 24,
+    color: '#FFFFFF',
   },
 });
