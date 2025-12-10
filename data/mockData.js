@@ -109,63 +109,51 @@ export const mockFiles = [
 export const professions = [
   {
     id: 1,
-    name: '采煤',
-    description: '采煤工艺与技术交流',
+    name: '生产技术',
+    description: '生产技术管理与工艺优化',
     discussions: '2.3k',
     followers: '5.8k',
-    iconName: 'rock',
-    iconBgColor: '#1E293B',
-    iconTextColor: '#FFFFFF'
+    subcategories: ['采煤管理室', '开掘管理室', '洗选技术室', '技术管理室']
   },
   {
     id: 2,
-    name: '掘进',
-    description: '掘进技术与装备分享',
+    name: '应急指挥',
+    description: '应急调度与指挥管理',
     discussions: '1.8k',
     followers: '4.2k',
-    iconName: 'excavator',
-    iconBgColor: '#EF4444',
-    iconTextColor: '#FFFFFF'
+    subcategories: ['调度管理室', '应急管理室']
   },
   {
     id: 3,
-    name: '机电',
-    description: '机电设备维护与管理',
+    name: '机电设备',
+    description: '机电设备与智能化管理',
     discussions: '1.5k',
     followers: '3.9k',
-    iconName: 'cog',
-    iconBgColor: '#6366F1',
-    iconTextColor: '#FFFFFF'
+    subcategories: ['设备管理室', '资产管理室', '供电管理室', '能源管理室', '运维管理室', '网络管理室', '系统应用室', '智能化管理室', '辅助运输管理室']
   },
   {
     id: 4,
-    name: '运输',
-    description: '运输系统优化与安全',
+    name: '一通三防',
+    description: '通风、瓦斯、防尘、防突管理',
     discussions: '1.2k',
     followers: '3.1k',
-    iconName: 'truck',
-    iconBgColor: '#10B981',
-    iconTextColor: '#FFFFFF'
+    subcategories: ['通风', '抽采', '防尘灭火', '防突', '瓦斯']
   },
   {
     id: 5,
-    name: '通风',
-    description: '通风系统监测与管理',
+    name: '地测防治水',
+    description: '地质测量与防治水管理',
     discussions: '980',
     followers: '2.7k',
-    iconName: 'weather-windy',
-    iconBgColor: '#06B6D4',
-    iconTextColor: '#FFFFFF'
+    subcategories: ['地质管理室', '水文管理室', '测量管理室', '储量管理室']
   },
   {
     id: 6,
-    name: '安监',
-    description: '安全监控与应急处理',
+    name: '安全监管',
+    description: '安全监督与管理',
     discussions: '1.6k',
     followers: '4.5k',
-    iconName: 'security',
-    iconBgColor: '#F59E0B',
-    iconTextColor: '#FFFFFF'
+    subcategories: []
   }
 ];
 

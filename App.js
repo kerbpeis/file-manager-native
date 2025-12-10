@@ -18,13 +18,12 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 // 导入自定义组件
 import AuthScreen from './components/AuthScreen';
-import FileCard from './components/FileCard';
-import DepartmentFilter from './components/DepartmentFilter';
 import TabContent from './components/TabContent';
 import BottomNav from './components/BottomNav';
+import DepartmentPage from './components/DepartmentPage';
 
 // 导入模拟数据
-import { mockFiles, departments } from './data/mockData';
+import { professions } from './data/mockData';
 
 
 export default function App() {
@@ -37,8 +36,7 @@ export default function App() {
     name: '',
     showPassword: false,
     emailError: '',
-    passwordError: '',
-    userDepartment: '技术部'
+    passwordError: ''
   });
   
   // 应用界面状态
@@ -48,7 +46,8 @@ export default function App() {
     showNavigationMenu: false,
     selectedTab: 'community',
     searchText: '',
-    selectedDepartment: '全部部门'
+    showDepartmentPage: false,
+    selectedProfession: null
   });
   
   // 解构状态以便使用
@@ -60,8 +59,7 @@ export default function App() {
     name,
     showPassword,
     emailError,
-    passwordError,
-    userDepartment
+    passwordError
   } = authState;
   
   const {
@@ -70,71 +68,10 @@ export default function App() {
     showNavigationMenu,
     selectedTab,
     searchText,
-    selectedDepartment
+    showDepartmentPage,
+    selectedProfession
   } = uiState;
-  // 定义专业分类数据 (使用 useMemo 缓存静态数据)
-  const professions = useMemo(() => [
-    {
-      id: 1,
-      name: '采煤',
-      description: '采煤工艺与技术交流',
-      discussions: '2.3k',
-      followers: '5.8k',
-      iconName: 'rock',
-      iconBgColor: '#1E293B',
-      iconTextColor: '#FFFFFF'
-    },
-    {
-      id: 2,
-      name: '掘进',
-      description: '掘进技术与装备分享',
-      discussions: '1.8k',
-      followers: '4.2k',
-      iconName: 'hammer',
-      iconBgColor: '#EF4444',
-      iconTextColor: '#FFFFFF'
-    },
-    {
-      id: 3,
-      name: '机电',
-      description: '机电设备维护与管理',
-      discussions: '1.5k',
-      followers: '3.9k',
-      iconName: 'cog',
-      iconBgColor: '#6366F1',
-      iconTextColor: '#FFFFFF'
-    },
-    {
-      id: 4,
-      name: '运输',
-      description: '运输系统优化与安全',
-      discussions: '1.2k',
-      followers: '3.1k',
-      iconName: 'truck',
-      iconBgColor: '#10B981',
-      iconTextColor: '#FFFFFF'
-    },
-    {
-      id: 5,
-      name: '通风',
-      description: '通风系统监测与管理',
-      discussions: '980',
-      followers: '2.7k',
-      iconName: 'weather-windy',
-      iconBgColor: '#06B6D4',
-      iconTextColor: '#FFFFFF'
-    },
-    {
-      id: 6,
-      name: '安监',
-      description: '安全监控与应急处理',
-      discussions: '1.6k',
-      followers: '4.5k',
-      iconName: 'security',
-      iconBgColor: '#F59E0B',
-      iconTextColor: '#FFFFFF'
-    }
-  ], []);
+  // 使用导入的专业分类数据
   // 动画值
   const tabOpacity = useRef(new Animated.Value(1)).current;
   const tabScale = useRef(new Animated.Value(1)).current;
@@ -145,7 +82,7 @@ export default function App() {
     
     const animationConfig = {
       duration: 150,
-      useNativeDriver: true,
+      useNativeDriver: false,
     };
 
     // 同时执行淡出淡入动画
@@ -155,12 +92,14 @@ export default function App() {
         Animated.timing(tabOpacity, { toValue: 0, ...animationConfig }),
         Animated.timing(tabScale, { toValue: 0.95, ...animationConfig }),
       ]),
-      // 切换tab
-      Animated.timing(tabOpacity, { toValue: 1, ...animationConfig }).start(() => {
-        setUiState(prev => ({ ...prev, selectedTab: tab }));
-      }),
-      Animated.timing(tabScale, { toValue: 1, ...animationConfig }),
-    ]).start();
+      // 切换tab并更新状态
+      Animated.parallel([
+        Animated.timing(tabOpacity, { toValue: 1, ...animationConfig }),
+        Animated.timing(tabScale, { toValue: 1, ...animationConfig }),
+      ])
+    ]).start(() => {
+      setUiState(prev => ({ ...prev, selectedTab: tab }));
+    });
   }, [selectedTab, tabOpacity, tabScale]);
 
   // 模拟用户最近的文件操作数据
@@ -191,7 +130,7 @@ export default function App() {
       Animated.timing(contentTranslateX, {
         toValue: newState ? 200 : 0,
         duration: 300,
-        useNativeDriver: true,
+        useNativeDriver: false,
       }).start();
       
       return {
@@ -201,46 +140,36 @@ export default function App() {
     });
   }, [contentTranslateX]);
 
-  // 过滤文件 (使用 useMemo 优化，只有依赖项变化时才重新计算)
-  const filteredFiles = useMemo(() => {
-    return mockFiles.filter(file => {
-      // 按部门筛选
-      const matchesDepartment = selectedDepartment === '全部部门' || file.department === selectedDepartment;
-      
-      // 按搜索关键词筛选
-      const matchesSearch = searchText === '' || file.name.toLowerCase().includes(searchText.toLowerCase());
-      
-      return matchesDepartment && matchesSearch;
-    });
-  }, [selectedDepartment, searchText, mockFiles]);
+  // 文件过滤功能已移除
 
-  // 处理文件操作 (使用 useCallback 优化)
-  const handleFileAction = useCallback((file) => {
+  // 处理文件操作已移除
+  
+  // 处理专业点击
+  const handleProfessionPress = useCallback((profession) => {
     setUiState(prev => ({
       ...prev,
-      showBottomSheet: true,
-      selectedFile: file
+      showDepartmentPage: true,
+      selectedProfession: profession
+    }));
+  }, []);
+
+  // 返回社区页面
+  const handleBackToCommunity = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showDepartmentPage: false,
+      selectedProfession: null
     }));
   }, []);
   
   // 处理登录/注册 (使用 useCallback 优化)
   const handleAuth = useCallback((email, password) => {
-    // 模拟登录/注册
-    // 随机分配部门（实际应用中应从服务器获取）
-    const randomDepartment = departments[Math.floor(Math.random() * departments.length)];
-    
-    // 更新状态
+    // 模拟登录/注册，移除部门分配功能
     setAuthState(prev => ({
       ...prev,
-      isLoggedIn: true,
-      userDepartment: randomDepartment
+      isLoggedIn: true
     }));
-    
-    setUiState(prev => ({
-      ...prev,
-      selectedDepartment: randomDepartment
-    }));
-  }, [departments]);
+  }, []);
   
   // 切换认证模式 (使用 useCallback 优化)
   const toggleAuthMode = useCallback(() => {
@@ -250,11 +179,7 @@ export default function App() {
     }));
   }, []);
   
-  // 检查用户是否对文件有操作权限 (使用 useCallback 优化)
-  const hasPermission = useCallback((file) => {
-    // 同一部门用户有完全权限，不同部门用户只能阅览
-    return file.department === authState.userDepartment;
-  }, [authState.userDepartment]);
+  // 文件权限检查功能已移除
   
   // 处理退出登录 (使用 useCallback 优化)
   const handleLogout = useCallback(() => {
@@ -274,37 +199,7 @@ export default function App() {
     }));
   }, []);
 
-  // 渲染文件项
-  const renderFileItem = ({ item }) => (
-    <TouchableOpacity style={styles.fileItem}>
-      <View 
-        style={[
-          styles.fileIcon, 
-          { backgroundColor: `${item.color}20` }
-        ]}
-      >
-        <Text style={styles.fileIconText}>{item.icon}</Text>
-      </View>
-      <View style={styles.fileInfo}>
-        <Text style={styles.fileName} numberOfLines={1}>{item.name}</Text>
-        <View style={styles.fileMeta}>
-          <Text style={styles.fileMetaText}>{item.modified}</Text>
-          <Text style={styles.fileMetaText}>•</Text>
-          <Text style={styles.fileMetaText}>{item.size}</Text>
-          <Text style={styles.fileMetaText}>•</Text>
-          <Text style={styles.fileMetaText}>{item.department}</Text>
-        </View>
-      </View>
-      {hasPermission(item) && (
-        <TouchableOpacity 
-          style={styles.fileActions} 
-          onPress={() => handleFileAction(item)}
-        >
-          <Text style={styles.fileActionsText}>⋮</Text>
-        </TouchableOpacity>
-      )}
-    </TouchableOpacity>
-  );
+  // 文件项渲染功能已移除
 
 
 
@@ -369,22 +264,25 @@ export default function App() {
 
             {/* 主内容区域 */}
             <View style={styles.contentArea}>
-              {/* 使用TabContent组件替代原有的tab内容实现 */}
-              <TabContent 
-                selectedTab={uiState.selectedTab}
-                searchText={uiState.searchText}
-                setSearchText={(text) => setUiState(prev => ({ ...prev, searchText: text }))}
-                selectedDepartment={uiState.selectedDepartment}
-                onDepartmentChange={(department) => setUiState(prev => ({ ...prev, selectedDepartment: department }))}
-                onFileAction={handleFileAction}
-                filteredFiles={filteredFiles}
-                userDepartment={authState.userDepartment}
-              />
+              {showDepartmentPage ? (
+                <DepartmentPage 
+                  profession={selectedProfession}
+                  onBack={handleBackToCommunity}
+                />
+              ) : (
+                /* 使用TabContent组件替代原有的tab内容实现 */
+                <TabContent 
+                  selectedTab={selectedTab}
+                  searchText={searchText}
+                  setSearchText={(text) => setUiState(prev => ({ ...prev, searchText: text }))}
+                  onProfessionPress={handleProfessionPress}
+                />
+              )}
             </View>
 
             {/* 底部导航栏 */}
             <BottomNav 
-              selectedTab={uiState.selectedTab}
+              selectedTab={selectedTab}
               onTabChange={handleTabChange}
             />
           </Animated.View>
