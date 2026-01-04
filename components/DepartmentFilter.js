@@ -2,11 +2,12 @@ import React, { memo } from 'react';
 import { StyleSheet, View, Text, TouchableOpacity, ScrollView } from 'react-native';
 
 const DepartmentFilter = ({ selectedDepartment, onDepartmentChange }) => {
-  const departments = ['全部部门', '财务部', '市场部', '人力资源部', '技术部', '运营部', '系统管理员'];
+  // 从专业分类中获取6个专业，加上"全部专业"选项
+  const departments = ['全部专业', '生产技术', '应急指挥', '机电设备', '一通三防', '地测防治水', '安全监管'];
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>部门筛选</Text>
+      <Text style={styles.title}>专业筛选</Text>
       <ScrollView 
         horizontal 
         showsHorizontalScrollIndicator={false}

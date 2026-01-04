@@ -244,24 +244,6 @@ export default function App() {
               transform: [{ translateX: contentTranslateX }],
             }
           ]}>
-            {/* 头部区域 */}
-            <View style={styles.header}>
-              {/* 导航菜单按钮 */}
-              {!showNavigationMenu && (
-                <TouchableOpacity onPress={toggleNavigationMenu} style={styles.navigationButton}>
-                  <Text style={styles.navigationIcon}>☰</Text>
-                </TouchableOpacity>
-              )}
-              
-              <Text style={styles.headerTitle}>Gemini</Text>
-              
-              <View style={styles.userArea}>
-                <TouchableOpacity style={styles.userButton}>
-                  <Text style={styles.userButtonText}>{name || '用户'}</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
             {/* 主内容区域 */}
             <View style={styles.contentArea}>
               {showDepartmentPage ? (
@@ -506,32 +488,6 @@ const styles = StyleSheet.create({
     color: '#EF4444',
     fontWeight: '600',
   },
-  // 头部区域
-  header: {
-    padding: 24,
-    backgroundColor: '#F9FAFB',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
-  },
-    
-  // 导航按钮
-  navigationButton: {
-    width: 40,
-    height: 40,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#E5E7EB',
-    borderRadius: 8,
-  },
-  
-  navigationIcon: {
-    fontSize: 20,
-    color: '#1F2937',
-  },
-    
   // 主内容区域
   mainContent: {
     flex: 1,
@@ -559,31 +515,31 @@ const styles = StyleSheet.create({
   navigationContent: {
     flex: 1,
   },
-  
+
   navigationHeader: {
     padding: 16,
     borderBottomWidth: 1,
     borderBottomColor: '#333',
   },
-  
+
   navigationHeaderTitle: {
     fontSize: 18,
     fontWeight: 'bold',
     color: '#1F2937',
   },
-  
+
   navigationItem: {
     padding: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
-  
+
   navigationItemIcon: {
     fontSize: 20,
     color: '#1F2937',
   },
-  
+
   navigationItemText: {
     fontSize: 16,
     color: '#1F2937',
@@ -598,37 +554,16 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     marginBottom: 8,
   },
-  
+
   navigationFileName: {
     fontSize: 14,
     color: '#374151',
     flex: 1,
   },
-  
+
   navigationFileDate: {
     fontSize: 12,
     color: '#6B7280',
-  },
-  headerTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#1F2937',
-  },
-  
-  // 用户区域
-  userArea: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  userButton: {
-    backgroundColor: '#E5E7EB',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-  },
-  userButtonText: {
-    color: '#1F2937',
-    fontSize: 14,
   },
     
   // 主内容区域

@@ -22,17 +22,16 @@ const DepartmentPage = ({ profession, onBack }) => {
 
   return (
     <View style={styles.container}>
-      {/* 顶部导航栏 */}
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} onPress={onBack}>
-          <MaterialCommunityIcons name="arrow-left" size={24} color="#1F2937" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>{profession.name}</Text>
-        <View style={styles.placeholder} />
-      </View>
-
       {/* 科室列表 */}
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+        {/* 返回按钮 */}
+        <TouchableOpacity 
+          style={styles.backButton} 
+          onPress={onBack}
+        >
+          <MaterialCommunityIcons name="arrow-left" size={24} color="#1F2937" />
+        </TouchableOpacity>
+        
         {/* 专业信息卡片 */}
         <View style={styles.professionCard}>
           <View style={styles.professionHeader}>
@@ -97,32 +96,17 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#F9FAFB',
   },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 16,
+  backButton: {
+    marginBottom: 16,
+    padding: 8,
+    alignSelf: 'flex-start',
     backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
+    borderRadius: 12,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
+    shadowOpacity: 0.08,
     shadowRadius: 4,
     elevation: 2,
-  },
-  backButton: {
-    padding: 8,
-  },
-  headerTitle: {
-    fontSize: 19,
-    fontWeight: '700',
-    color: '#1F2937',
-    letterSpacing: -0.25,
-  },
-  placeholder: {
-    width: 40,
   },
   content: {
     flex: 1,
