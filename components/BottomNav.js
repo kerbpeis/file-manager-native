@@ -1,5 +1,5 @@
 import React, { useCallback, memo } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, Animated } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 // 定义底部导航标签数据 (移到组件外部避免重复创建)
@@ -23,11 +23,16 @@ const BottomNav = ({ selectedTab, onTabChange }) => {
         onPress={useCallback(() => onTabChange('community'), [onTabChange])}
         activeOpacity={0.7}
       >
-        <MaterialCommunityIcons 
-          name="home-outline" 
-          size={26} 
-          color={selectedTab === 'community' ? '#3B82F6' : '#6B7280'} 
-        />
+        <View style={[
+          styles.navItemIconContainer,
+          selectedTab === 'community' && styles.navItemIconContainerActive
+        ]}>
+          <MaterialCommunityIcons 
+            name="home-outline" 
+            size={28} 
+            color={selectedTab === 'community' ? '#3B82F6' : '#6B7280'} 
+          />
+        </View>
         <Text style={[
           styles.navItemLabel, 
           selectedTab === 'community' && styles.navItemLabelActive
@@ -43,10 +48,13 @@ const BottomNav = ({ selectedTab, onTabChange }) => {
         activeOpacity={0.8}
       >
         <View style={styles.agentButtonShadow} />
-        <View style={styles.agentButton}>
+        <View style={[
+          styles.agentButton,
+          selectedTab === 'agent' && styles.agentButtonActive
+        ]}>
           <MaterialCommunityIcons 
             name="robot-love-outline" 
-            size={32} 
+            size={36} 
             color="#FFFFFF" 
           />
         </View>
@@ -62,11 +70,16 @@ const BottomNav = ({ selectedTab, onTabChange }) => {
         onPress={useCallback(() => onTabChange('private'), [onTabChange])}
         activeOpacity={0.7}
       >
-        <MaterialCommunityIcons 
-          name="account-outline" 
-          size={26} 
-          color={selectedTab === 'private' ? '#3B82F6' : '#6B7280'} 
-        />
+        <View style={[
+          styles.navItemIconContainer,
+          selectedTab === 'private' && styles.navItemIconContainerActive
+        ]}>
+          <MaterialCommunityIcons 
+            name="account-outline" 
+            size={28} 
+            color={selectedTab === 'private' ? '#3B82F6' : '#6B7280'} 
+          />
+        </View>
         <Text style={[
           styles.navItemLabel, 
           selectedTab === 'private' && styles.navItemLabelActive
@@ -86,35 +99,44 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E5E7EB',
-    paddingVertical: 10,
-    paddingBottom: 20,
+    paddingVertical: 12,
+    paddingBottom: 24,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 8,
+    shadowRadius: 12,
+    elevation: 10,
   },
   navItem: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 8,
+    paddingVertical: 12,
     paddingHorizontal: 20,
     flex: 1,
+    borderRadius: 16,
+    marginHorizontal: 8,
   },
   navItemLeft: {
-    paddingLeft: 20,
+    paddingLeft: 16,
   },
   navItemRight: {
-    paddingRight: 20,
+    paddingRight: 16,
   },
   navItemActive: {
     backgroundColor: '#F3F4F6',
-    borderRadius: 12,
     transform: [{ scale: 1.05 }],
   },
-  navItemIcon: {
-    fontSize: 28,
-    marginBottom: 2,
+  navItemIconContainer: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#F9FAFB',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  navItemIconContainerActive: {
+    backgroundColor: '#EFF6FF',
   },
   navItemLabel: {
     fontSize: 13,
@@ -127,31 +149,31 @@ const styles = StyleSheet.create({
   },
   agentButtonContainer: {
     position: 'absolute',
-    top: -24,
+    top: -28,
     left: '50%',
-    marginLeft: -42,
+    marginLeft: -48,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 10,
   },
   agentButtonShadow: {
     position: 'absolute',
-    width: 84,
-    height: 84,
-    borderRadius: 42,
+    width: 96,
+    height: 96,
+    borderRadius: 48,
     backgroundColor: '#3B82F6',
     opacity: 0.3,
     transform: [{ scale: 1.2 }],
     shadowColor: '#3B82F6',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.5,
-    shadowRadius: 12,
-    elevation: 16,
+    shadowRadius: 16,
+    elevation: 20,
   },
   agentButton: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
+    width: 96,
+    height: 96,
+    borderRadius: 48,
     backgroundColor: '#3B82F6',
     alignItems: 'center',
     justifyContent: 'center',
@@ -161,7 +183,11 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.3,
     shadowRadius: 16,
-    elevation: 24,
+    elevation: 30,
+  },
+  agentButtonActive: {
+    backgroundColor: '#4F46E5',
+    transform: [{ scale: 1.05 }],
   },
 });
 

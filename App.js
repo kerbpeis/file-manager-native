@@ -10,9 +10,10 @@ import {
   Animated,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator
+  ActivityIndicator,
+  Dimensions
 } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+// 移除SafeAreaProvider和SafeAreaView导入
 import { LinearGradient } from 'expo-linear-gradient';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
@@ -21,6 +22,7 @@ import AuthScreen from './components/AuthScreen';
 import TabContent from './components/TabContent';
 import BottomNav from './components/BottomNav';
 import DepartmentPage from './components/DepartmentPage';
+import AttendancePage from './components/AttendancePage';
 
 // 导入模拟数据
 import { professions } from './data/mockData';
@@ -47,7 +49,8 @@ export default function App() {
     selectedTab: 'community',
     searchText: '',
     showDepartmentPage: false,
-    selectedProfession: null
+    selectedProfession: null,
+    showAttendancePage: false
   });
   
   // 解构状态以便使用
@@ -69,7 +72,8 @@ export default function App() {
     selectedTab,
     searchText,
     showDepartmentPage,
-    selectedProfession
+    selectedProfession,
+    showAttendancePage
   } = uiState;
   // 使用导入的专业分类数据
   // 动画值
@@ -80,26 +84,24 @@ export default function App() {
   const handleTabChange = useCallback((tab) => {
     if (tab === selectedTab) return;
     
+    // 立即更新状态以确保页面切换
+    setUiState(prev => ({ 
+      ...prev, 
+      selectedTab: tab,
+      showDepartmentPage: false,
+      showAttendancePage: false
+    }));
+    
     const animationConfig = {
       duration: 150,
       useNativeDriver: false,
     };
 
-    // 同时执行淡出淡入动画
-    Animated.sequence([
-      // 淡出
-      Animated.parallel([
-        Animated.timing(tabOpacity, { toValue: 0, ...animationConfig }),
-        Animated.timing(tabScale, { toValue: 0.95, ...animationConfig }),
-      ]),
-      // 切换tab并更新状态
-      Animated.parallel([
-        Animated.timing(tabOpacity, { toValue: 1, ...animationConfig }),
-        Animated.timing(tabScale, { toValue: 1, ...animationConfig }),
-      ])
-    ]).start(() => {
-      setUiState(prev => ({ ...prev, selectedTab: tab }));
-    });
+    // 执行淡入动画
+    Animated.parallel([
+      Animated.timing(tabOpacity, { toValue: 1, ...animationConfig }),
+      Animated.timing(tabScale, { toValue: 1, ...animationConfig }),
+    ]).start();
   }, [selectedTab, tabOpacity, tabScale]);
 
   // 模拟用户最近的文件操作数据
@@ -120,25 +122,44 @@ export default function App() {
   
   // 导航菜单动画
   const contentTranslateX = useRef(new Animated.Value(0)).current;
+  const menuOpacity = useRef(new Animated.Value(0)).current;
+  const overlayOpacity = useRef(new Animated.Value(0)).current;
   
   // 切换导航菜单 (使用 useCallback 优化)
   const toggleNavigationMenu = useCallback(() => {
     setUiState(prev => {
       const newState = !prev.showNavigationMenu;
+      // 优化导航栏宽度，更适合移动设备
+      const screenWidth = Dimensions.get('window').width;
+      const menuWidth = Math.min(260, screenWidth * 0.75);
       
-      // 动画效果 - 只保留平移动画
-      Animated.timing(contentTranslateX, {
-        toValue: newState ? 200 : 0,
-        duration: 300,
-        useNativeDriver: false,
-      }).start();
+      // 动画效果 - 平移动画 + 透明度动画
+      Animated.parallel([
+        Animated.timing(contentTranslateX, {
+          toValue: newState ? menuWidth : 0,
+          duration: 250,
+          useNativeDriver: false,
+        }),
+        Animated.timing(menuOpacity, {
+          toValue: newState ? 1 : 0,
+          duration: 200,
+          useNativeDriver: false,
+        }),
+        Animated.timing(overlayOpacity, {
+          toValue: newState ? 1 : 0,
+          duration: 200,
+          useNativeDriver: false,
+        })
+      ]).start();
       
       return {
         ...prev,
         showNavigationMenu: newState
       };
     });
-  }, [contentTranslateX]);
+  }, [contentTranslateX, menuOpacity, overlayOpacity]);
+
+
 
   // 文件过滤功能已移除
 
@@ -159,6 +180,47 @@ export default function App() {
       ...prev,
       showDepartmentPage: false,
       selectedProfession: null
+    }));
+  }, []);
+
+  // 处理考勤页面显示
+  const handleShowAttendance = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showAttendancePage: true,
+      showNavigationMenu: false
+    }));
+    
+    // 重置导航菜单动画值
+    Animated.parallel([
+      Animated.timing(contentTranslateX, {
+        toValue: 0,
+        duration: 250,
+        useNativeDriver: false,
+      }),
+      Animated.timing(menuOpacity, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: false,
+      }),
+      Animated.timing(overlayOpacity, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: false,
+      })
+    ]).start(() => {
+      // 动画完成后确保状态正确更新
+      contentTranslateX.setValue(0);
+      menuOpacity.setValue(0);
+      overlayOpacity.setValue(0);
+    });
+  }, [contentTranslateX, menuOpacity, overlayOpacity]);
+
+  // 处理考勤页面返回
+  const handleBackFromAttendance = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showAttendancePage: false
     }));
   }, []);
   
@@ -216,23 +278,256 @@ export default function App() {
   }, [authState.isLoginMode, toggleAuthMode, handleAuth]);
   
   return (
-      <SafeAreaView style={styles.container}>
+      <View style={styles.container}>
+        {/* 导航菜单遮罩层 */}
+        {showNavigationMenu && (
+          <TouchableOpacity 
+            style={styles.navigationOverlay}
+            onPress={() => {
+              // 确保在点击遮罩层时，动画能够正确重置主内容区域
+              setUiState(prev => ({
+                ...prev,
+                showNavigationMenu: false
+              }));
+              // 手动触发动画重置，确保主内容区域完全恢复
+              const screenWidth = Dimensions.get('window').width;
+              const menuWidth = Math.min(260, screenWidth * 0.75);
+              Animated.parallel([
+                Animated.timing(contentTranslateX, {
+                  toValue: 0,
+                  duration: 250,
+                  useNativeDriver: false,
+                }),
+                Animated.timing(menuOpacity, {
+                  toValue: 0,
+                  duration: 200,
+                  useNativeDriver: false,
+                }),
+                Animated.timing(overlayOpacity, {
+                  toValue: 0,
+                  duration: 200,
+                  useNativeDriver: false,
+                })
+              ]).start(() => {
+                // 动画完成后确保状态正确更新
+                contentTranslateX.setValue(0);
+                menuOpacity.setValue(0);
+                overlayOpacity.setValue(0);
+              });
+            }}
+            activeOpacity={1}
+          >
+            <Animated.View style={[
+              styles.navigationOverlayInner,
+              { opacity: overlayOpacity }
+            ]} />
+          </TouchableOpacity>
+        )}
+        
         {/* 导航菜单 */}
         {showNavigationMenu && (
-          <View style={styles.navigationMenu}>
-            <ScrollView style={styles.navigationContent}>
+          <Animated.View style={[
+            styles.navigationMenu,
+            { 
+              opacity: menuOpacity,
+              width: Math.min(260, Dimensions.get('window').width * 0.75)
+            }
+          ]}>
+            {/* 使用TouchableOpacity包裹整个导航菜单内容，实现点击任意地方关闭菜单 */}
+            <TouchableOpacity 
+              activeOpacity={1} 
+              onPress={() => {
+                // 确保在点击导航菜单内部时，动画能够正确重置主内容区域
+                setUiState(prev => ({
+                  ...prev,
+                  showNavigationMenu: false
+                }));
+                // 手动触发动画重置，确保主内容区域完全恢复
+                Animated.parallel([
+                  Animated.timing(contentTranslateX, {
+                    toValue: 0,
+                    duration: 250,
+                    useNativeDriver: false,
+                  }),
+                  Animated.timing(menuOpacity, {
+                    toValue: 0,
+                    duration: 200,
+                    useNativeDriver: false,
+                  }),
+                  Animated.timing(overlayOpacity, {
+                    toValue: 0,
+                    duration: 200,
+                    useNativeDriver: false,
+                  })
+                ]).start(() => {
+                  // 动画完成后确保状态正确更新
+                  contentTranslateX.setValue(0);
+                  menuOpacity.setValue(0);
+                  overlayOpacity.setValue(0);
+                });
+              }}
+              style={styles.navigationTouchWrapper}
+            >
+              <ScrollView 
+                style={styles.navigationContent} 
+                showsVerticalScrollIndicator={false}
+              >
               <View style={styles.navigationHeader}>
-                <TouchableOpacity onPress={toggleNavigationMenu} style={styles.navigationButton}>
-                  <Text style={styles.navigationIcon}>☰</Text>
+                <TouchableOpacity 
+                  onPress={() => {
+                    // 确保在点击关闭按钮时，动画能够正确重置主内容区域
+                    setUiState(prev => ({
+                      ...prev,
+                      showNavigationMenu: false
+                    }));
+                    // 手动触发动画重置，确保主内容区域完全恢复
+                    Animated.parallel([
+                      Animated.timing(contentTranslateX, {
+                        toValue: 0,
+                        duration: 250,
+                        useNativeDriver: false,
+                      }),
+                      Animated.timing(menuOpacity, {
+                        toValue: 0,
+                        duration: 200,
+                        useNativeDriver: false,
+                      }),
+                      Animated.timing(overlayOpacity, {
+                        toValue: 0,
+                        duration: 200,
+                        useNativeDriver: false,
+                      })
+                    ]).start(() => {
+                      // 动画完成后确保状态正确更新
+                      contentTranslateX.setValue(0);
+                      menuOpacity.setValue(0);
+                      overlayOpacity.setValue(0);
+                    });
+                  }} 
+                  style={styles.navigationButton}
+                  activeOpacity={0.7}
+                >
+                  <MaterialCommunityIcons name="close" size={24} color="#111827" />
                 </TouchableOpacity>
                 <Text style={styles.navigationHeaderTitle}>Gemini</Text>
               </View>
-              <TouchableOpacity style={styles.navigationItem}>
-                <Text style={styles.navigationItemIcon}>📝</Text>
-                <Text style={styles.navigationItemText}>发起新对话</Text>
+              
+              {/* 用户信息 */}
+              <View style={styles.navigationUserInfo}>
+                <View style={styles.navigationAvatar}>
+                  <Text style={styles.navigationAvatarText}>张</Text>
+                </View>
+                <View style={styles.navigationUserDetails}>
+                  <Text style={styles.navigationUserName}>张三</Text>
+                  <Text style={styles.navigationUserEmail}>zhangsan@example.com</Text>
+                </View>
+              </View>
+              
+              {/* 考勤功能 */}
+              <TouchableOpacity 
+                style={styles.navigationItem} 
+                onPress={(event) => {
+                  // 阻止事件冒泡，确保导航项点击事件正常工作
+                  event.stopPropagation();
+                  handleShowAttendance();
+                }}
+                activeOpacity={0.7}
+              >
+                <View style={styles.navigationItemIconContainer}>
+                  <MaterialCommunityIcons name="account-circle-outline" size={24} color="#3B82F6" style={styles.navigationItemIcon} />
+                </View>
+                <Text style={[styles.navigationItemText, { color: '#3B82F6', fontWeight: '600' }]}>考勤管理</Text>
               </TouchableOpacity>
+              
+              {/* 快捷功能 */}
+              <View style={styles.navigationSection}>
+                <Text style={styles.navigationSectionTitle}>快捷功能</Text>
+                <TouchableOpacity 
+                  style={styles.navigationItem} 
+                  activeOpacity={0.7}
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    // 这里可以添加发起新对话的逻辑
+                  }}
+                >
+                  <View style={styles.navigationItemIconContainer}>
+                    <MaterialCommunityIcons name="message-text-outline" size={24} color="#6B7280" style={styles.navigationItemIcon} />
+                  </View>
+                  <Text style={styles.navigationItemText}>发起新对话</Text>
+                </TouchableOpacity>
+                <TouchableOpacity 
+                  style={styles.navigationItem} 
+                  activeOpacity={0.7}
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    // 这里可以添加工作日志的逻辑
+                  }}
+                >
+                  <View style={styles.navigationItemIconContainer}>
+                    <MaterialCommunityIcons name="calendar-outline" size={24} color="#6B7280" style={styles.navigationItemIcon} />
+                  </View>
+                  <Text style={styles.navigationItemText}>工作日志</Text>
+                </TouchableOpacity>
+                <TouchableOpacity 
+                  style={styles.navigationItem} 
+                  activeOpacity={0.7}
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    // 这里可以添加统计分析的逻辑
+                  }}
+                >
+                  <View style={styles.navigationItemIconContainer}>
+                    <MaterialCommunityIcons name="chart-bar" size={24} color="#6B7280" style={styles.navigationItemIcon} />
+                  </View>
+                  <Text style={styles.navigationItemText}>统计分析</Text>
+                </TouchableOpacity>
+              </View>
+              
+              <View style={styles.navigationSection}>
+                <Text style={styles.navigationSectionTitle}>设置</Text>
+                <TouchableOpacity 
+                  style={styles.navigationItem} 
+                  activeOpacity={0.7}
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    // 这里可以添加账户设置的逻辑
+                  }}
+                >
+                  <View style={styles.navigationItemIconContainer}>
+                    <MaterialCommunityIcons name="cog-outline" size={24} color="#6B7280" style={styles.navigationItemIcon} />
+                  </View>
+                  <Text style={styles.navigationItemText}>账户设置</Text>
+                </TouchableOpacity>
+                <TouchableOpacity 
+                  style={styles.navigationItem} 
+                  activeOpacity={0.7}
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    // 这里可以添加帮助中心的逻辑
+                  }}
+                >
+                  <View style={styles.navigationItemIconContainer}>
+                    <MaterialCommunityIcons name="help-circle-outline" size={24} color="#6B7280" style={styles.navigationItemIcon} />
+                  </View>
+                  <Text style={styles.navigationItemText}>帮助中心</Text>
+                </TouchableOpacity>
+                <TouchableOpacity 
+                  style={styles.navigationItem} 
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    handleLogout();
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.navigationItemIconContainer, { backgroundColor: 'rgba(239, 68, 68, 0.1)' }]}>
+                    <MaterialCommunityIcons name="logout" size={24} color="#EF4444" style={styles.navigationItemIcon} />
+                  </View>
+                  <Text style={[styles.navigationItemText, { color: '#EF4444' }]}>退出登录</Text>
+                </TouchableOpacity>
+              </View>
             </ScrollView>
-          </View>
+            </TouchableOpacity>
+          </Animated.View>
         )}
         
         {!isLoggedIn ? (
@@ -244,9 +539,61 @@ export default function App() {
               transform: [{ translateX: contentTranslateX }],
             }
           ]}>
+            {/* 顶部导航栏 */}
+            <View style={styles.topNavBar}>
+              <TouchableOpacity 
+                style={styles.menuButton} 
+                onPress={() => {
+                  // 确保在点击菜单按钮时，动画能够正确执行
+                  setUiState(prev => {
+                    const newState = !prev.showNavigationMenu;
+                    // 优化导航栏宽度，更适合移动设备
+                    const menuWidth = Math.min(260, Dimensions.get('window').width * 0.75);
+                    
+                    // 动画效果 - 平移动画 + 透明度动画
+                    Animated.parallel([
+                      Animated.timing(contentTranslateX, {
+                        toValue: newState ? menuWidth : 0,
+                        duration: 250,
+                        useNativeDriver: false,
+                      }),
+                      Animated.timing(menuOpacity, {
+                        toValue: newState ? 1 : 0,
+                        duration: 200,
+                        useNativeDriver: false,
+                      }),
+                      Animated.timing(overlayOpacity, {
+                        toValue: newState ? 1 : 0,
+                        duration: 200,
+                        useNativeDriver: false,
+                      })
+                    ]).start();
+                    
+                    return {
+                      ...prev,
+                      showNavigationMenu: newState
+                    };
+                  });
+                }}
+              >
+                <MaterialCommunityIcons name="menu" size={24} color="#1F2937" />
+              </TouchableOpacity>
+              <Text style={styles.topNavTitle}>
+                {showDepartmentPage ? selectedProfession?.name : 'Gemini'}
+              </Text>
+              <View style={styles.topNavRight}>
+                <MaterialCommunityIcons name="bell-outline" size={24} color="#6B7280" />
+              </View>
+            </View>
+            
             {/* 主内容区域 */}
             <View style={styles.contentArea}>
-              {showDepartmentPage ? (
+              {showAttendancePage ? (
+                <AttendancePage 
+                  onBack={handleBackFromAttendance} 
+                  onMenuPress={toggleNavigationMenu}
+                />
+              ) : showDepartmentPage ? (
                 <DepartmentPage 
                   profession={selectedProfession}
                   onBack={handleBackToCommunity}
@@ -270,14 +617,14 @@ export default function App() {
           </Animated.View>
         )}
         <StatusBar style="dark" />
-      </SafeAreaView>
+      </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#F9FAFB',
   },
   // 登录/注册界面样式
   authContainer: {
@@ -298,23 +645,25 @@ const styles = StyleSheet.create({
     backgroundColor: 'white',
     borderRadius: 24,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.25,
-    shadowRadius: 20,
-    elevation: 15,
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.15,
+    shadowRadius: 24,
+    elevation: 10,
   },
   authTitle: {
-    fontSize: 32,
+    fontSize: 36,
     fontWeight: '700',
-    color: '#1F2937',
+    color: '#111827',
     marginBottom: 8,
     textAlign: 'center',
+    letterSpacing: -0.5,
   },
   authSubtitle: {
     fontSize: 16,
-    color: '#9CA3AF',
+    color: '#6B7280',
     marginBottom: 32,
     textAlign: 'center',
+    lineHeight: 24,
   },
   inputContainer: {
     marginBottom: 20,
@@ -327,7 +676,7 @@ const styles = StyleSheet.create({
     borderColor: '#E5E7EB',
     borderRadius: 12,
     fontSize: 16,
-    color: '#1F2937',
+    color: '#111827',
   },
   passwordContainer: {
     flexDirection: 'row',
@@ -341,7 +690,7 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: 16,
     fontSize: 16,
-    color: '#1F2937',
+    color: '#111827',
   },
   eyeIcon: {
     padding: 16,
@@ -357,7 +706,7 @@ const styles = StyleSheet.create({
   },
   authButton: {
     backgroundColor: '#3B82F6',
-    padding: 16,
+    padding: 18,
     borderRadius: 12,
     alignItems: 'center',
     marginBottom: 16,
@@ -379,7 +728,7 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   modeSwitchText: {
-    color: '#9CA3AF',
+    color: '#6B7280',
     fontSize: 14,
   },
   modeSwitchLink: {
@@ -400,7 +749,7 @@ const styles = StyleSheet.create({
   },
   dividerText: {
     marginHorizontal: 16,
-    color: '#9CA3AF',
+    color: '#6B7280',
     fontSize: 14,
   },
   socialButtons: {
@@ -412,7 +761,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 12,
+    padding: 14,
     backgroundColor: '#F9FAFB',
     borderWidth: 1,
     borderColor: '#E5E7EB',
@@ -426,7 +775,7 @@ const styles = StyleSheet.create({
   socialText: {
     fontSize: 14,
     fontWeight: '500',
-    color: '#1F2937',
+    color: '#111827',
   },
   // 用户信息栏
   userHeader: {
@@ -444,9 +793,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   avatar: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: '#4F46E5',
     justifyContent: 'center',
     alignItems: 'center',
@@ -458,7 +807,7 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   avatarText: {
-    fontSize: 22,
+    fontSize: 24,
     color: 'white',
     fontWeight: '700',
   },
@@ -470,7 +819,7 @@ const styles = StyleSheet.create({
   },
   userEmail: {
     fontSize: 12,
-    color: '#9CA3AF',
+    color: '#6B7280',
   },
   userDepartmentText: {
     fontSize: 12,
@@ -491,7 +840,7 @@ const styles = StyleSheet.create({
   // 主内容区域
   mainContent: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#F9FAFB',
     overflow: 'hidden',
     zIndex: 1,
   },
@@ -501,57 +850,167 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     left: 0,
-    width: 200,
-    height: '100%',
+    width: 260,
+    height: Dimensions.get('window').height,
     backgroundColor: '#FFFFFF',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.1,
-    shadowRadius: 12,
-    elevation: 8,
+    shadowRadius: 16,
+    elevation: 10,
     zIndex: 1000,
+    paddingTop: Platform.OS === 'ios' ? 56 : 48,
   },
     
   navigationContent: {
     flex: 1,
   },
 
+  navigationTouchWrapper: {
+    flex: 1,
+  },
+
   navigationHeader: {
-    padding: 16,
+    padding: 20,
     borderBottomWidth: 1,
-    borderBottomColor: '#333',
-  },
-
-  navigationHeaderTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#1F2937',
-  },
-
-  navigationItem: {
-    padding: 16,
+    borderBottomColor: '#E5E7EB',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
 
-  navigationItemIcon: {
+  navigationButton: {
+    padding: 8,
+  },
+
+  navigationIcon: {
+    fontSize: 24,
+    color: '#111827',
+  },
+
+  navigationHeaderTitle: {
     fontSize: 20,
-    color: '#1F2937',
+    fontWeight: 'bold',
+    color: '#111827',
+  },
+
+  // 用户信息
+  navigationUserInfo: {
+    padding: 24,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E5E7EB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+  },
+
+  navigationAvatar: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#3B82F6',
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#3B82F6',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+
+  navigationAvatarText: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+
+  navigationUserDetails: {
+    flex: 1,
+  },
+
+  navigationUserName: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#111827',
+    marginBottom: 4,
+  },
+
+  navigationUserEmail: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+
+  // 导航分组
+  navigationSection: {
+    marginBottom: 24,
+  },
+
+  navigationSectionTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#6B7280',
+    textTransform: 'uppercase',
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    paddingBottom: 12,
+    letterSpacing: 0.5,
+  },
+
+  // 导航项
+  navigationItem: {
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    marginHorizontal: 12,
+    marginVertical: 4,
+  },
+
+  navigationItemIcon: {
+    width: 24,
+    textAlign: 'center',
+  },
+  
+  navigationItemIconContainer: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#F3F4F6',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
 
   navigationItemText: {
+    flex: 1,
     fontSize: 16,
-    color: '#1F2937',
+    color: '#111827',
+  },
+
+  // 打卡徽章
+  navigationBadge: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: '#EF4444',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  navigationBadgeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   navigationFileItem: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     backgroundColor: '#F9FAFB',
-    borderRadius: 8,
+    borderRadius: 12,
     marginBottom: 8,
   },
 
@@ -565,207 +1024,86 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#6B7280',
   },
+  
+  // 导航菜单遮罩层
+  navigationOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 999,
+  },
+  
+  navigationOverlayInner: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+  },
     
-  // 主内容区域
+  // 内容区域
   contentArea: {
     flex: 1,
-    padding: 24,
-  },
-  welcomeSection: {
-    marginBottom: 32,
-  },
-  welcomeText: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    color: '#1F2937',
-    marginBottom: 8,
-  },
-  questionText: {
-    fontSize: 16,
-    color: '#6B7280',
-  },
-  quickActions: {
-    flexDirection: 'column',
-    gap: 16,
-  },
-  actionButton: {
-    backgroundColor: '#F3F4F6',
-    padding: 16,
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-  },
-  actionButtonIcon: {
-    fontSize: 24,
-  },
-  actionButtonText: {
-    fontSize: 16,
-    color: '#1F2937',
-  },
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 12,
     paddingHorizontal: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 1,
+    paddingTop: 16,
+    paddingBottom: 16,
   },
-  searchIcon: {
-    fontSize: 16,
-    color: '#9CA3AF',
-    marginRight: 8,
-  },
-  searchBar: {
-    flex: 1,
-    paddingVertical: 14,
-    fontSize: 14,
-    color: '#1F2937',
-    backgroundColor: 'transparent',
-    borderWidth: 0,
-  },
-  // 分类标签
-  chipContainer: {
-    paddingHorizontal: 24,
-    marginBottom: 16,
-  },
-  chipContainerContent: {
-    paddingRight: 24,
-  },
-  chip: {
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    borderRadius: 24,
-    marginRight: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  chipPrimary: {
-    backgroundColor: '#4F46E5',
-  },
-  chipSecondary: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  chipText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  chipPrimaryText: {
-    color: '#FFFFFF',
-  },
-  chipSecondaryText: {
-    color: '#6B7280',
-  },
-
-  // 文件列表
-  fileListContainer: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    marginHorizontal: 24,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#F0F0F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  fileList: {
-    flex: 1,
-  },
-  fileListContent: {
-    paddingVertical: 8,
-  },
-  fileItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 20,
-  },
-  fileItemSeparator: {
-    height: 1,
-    backgroundColor: '#F0F0F0',
-    marginHorizontal: 20,
-  },
-  fileIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 16,
-  },
-  fileIconText: {
-    fontSize: 24,
-  },
-  fileInfo: {
-    flex: 1,
-  },
-  fileName: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#111827',
-    marginBottom: 4,
-  },
-  fileMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  fileMetaText: {
-    fontSize: 13,
-    color: '#6B7280',
-  },
-  fileActions: {
-    padding: 8,
-  },
-  fileActionsText: {
-    fontSize: 20,
-    color: '#6B7280',
-  },
-  // 悬浮按钮
-  fab: {
-    position: 'absolute',
-    bottom: 100,
-    right: 24,
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#4F46E5',
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#4F46E5',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 8,
-  },
-  fabText: {
-    fontSize: 32,
-    color: '#FFFFFF',
-    fontWeight: '500',
-  },
+  
   // 底部导航
   bottomNav: {
     flexDirection: 'row',
     justifyContent: 'space-around',
     alignItems: 'center',
-    paddingVertical: 12,
+    paddingVertical: 16,
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E5E7EB',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  
+  // 顶部导航栏
+  topNavBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    paddingTop: Platform.OS === 'ios' ? 56 : 48,
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E5E7EB',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+    width: '100%',
+    // 确保导航栏在最上层
+    zIndex: 100,
+  },
+
+  menuButton: {
+    padding: 12,
+    borderRadius: 12,
+    zIndex: 10,
+    // 确保按钮在最上层
+    position: 'relative',
+    backgroundColor: '#F3F4F6',
+  },
+
+  topNavTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: '#111827',
+  },
+
+  topNavRight: {
+    padding: 16,
+    borderRadius: 12,
   },
   navItem: {
     alignItems: 'center',
@@ -776,13 +1114,13 @@ const styles = StyleSheet.create({
     backgroundColor: '#F9FAFB',
   },
   navItemIcon: {
-    fontSize: 20,
+    fontSize: 24,
     marginBottom: 4,
   },
   navItemLabel: {
     fontSize: 12,
     fontWeight: '500',
-    color: '#9CA3AF',
+    color: '#6B7280',
   },
   navItemLabelActive: {
     color: '#3B82F6',
@@ -799,8 +1137,8 @@ const styles = StyleSheet.create({
   },
   bottomSheet: {
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     padding: 24,
   },
   sheetHandleContainer: {
@@ -835,202 +1173,9 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 16,
     fontWeight: '500',
-    color: '#1F2937',
+    color: '#111827',
   },
   sheetActionDangerText: {
     color: '#EF4444',
-  },
-  // Tab内容样式
-  tabContent: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'flex-start',
-  },
-  tabTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#1F2937',
-    marginBottom: 8,
-  },
-  tabDescription: {
-    fontSize: 14,
-    color: '#6B7280',
-    marginBottom: 20,
-    textAlign: 'center',
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#111827',
-    marginBottom: 15,
-    alignSelf: 'flex-start',
-  },
-  professionGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    width: '100%',
-    marginTop: 10,
-  },
-  professionCard: {
-    width: '48%',
-    backgroundColor: '#FFFFFF',
-    padding: 20,
-    borderRadius: 12,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  professionIconCircle: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  professionCardTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#1F2937',
-    marginBottom: 4,
-  },
-  professionCardDescription: {
-    fontSize: 14,
-    color: '#6B7280',
-  },
-  // 搜索栏样式
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
-    paddingHorizontal: 15,
-    marginBottom: 20,
-    width: '100%',
-  },
-  searchIcon: {
-    fontSize: 20,
-    color: '#9CA3AF',
-    marginRight: 10,
-  },
-  professionIcon: {
-    fontSize: 24,
-    color: '#FFFFFF',
-  },
-  sheetAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 8,
-  },
-  sheetActionIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 8,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  sheetActionIconText: {
-    fontSize: 20,
-  },
-  sheetActionText: {
-    flex: 1,
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#1F2937',
-  },
-  sheetActionDangerText: {
-    color: '#EF4444',
-  },
-  // Tab内容样式
-  tabContent: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'flex-start',
-  },
-  tabTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#1F2937',
-    marginBottom: 8,
-  },
-  tabDescription: {
-    fontSize: 14,
-    color: '#6B7280',
-    marginBottom: 20,
-    textAlign: 'center',
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#111827',
-    marginBottom: 15,
-    alignSelf: 'flex-start',
-  },
-  professionGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    width: '100%',
-    marginTop: 10,
-  },
-  professionCard: {
-    width: '48%',
-    backgroundColor: '#FFFFFF',
-    padding: 20,
-    borderRadius: 12,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  professionIconCircle: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  professionCardTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#1F2937',
-    marginBottom: 4,
-  },
-  professionCardDescription: {
-    fontSize: 14,
-    color: '#6B7280',
-  },
-  // 搜索栏样式
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
-    paddingHorizontal: 15,
-    marginBottom: 20,
-    width: '100%',
-  },
-  searchIcon: {
-    fontSize: 20,
-    color: '#9CA3AF',
-    marginRight: 10,
-  },
-  professionIcon: {
-    fontSize: 24,
-    color: '#FFFFFF',
   },
 });
