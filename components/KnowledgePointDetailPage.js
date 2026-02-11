@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Animated, Alert, Platform } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 
 const KnowledgePointDetailPage = ({ knowledgePoint, onBack, userSection }) => {
   // 动画值
@@ -258,16 +260,6 @@ const KnowledgePointDetailPage = ({ knowledgePoint, onBack, userSection }) => {
             text: '从文件应用选择',
             onPress: async () => {
               try {
-                // 检查是否有expo-document-picker
-                let DocumentPicker;
-                try {
-                  DocumentPicker = require('expo-document-picker').DocumentPicker;
-                } catch (importError) {
-                  console.warn('expo-document-picker not available');
-                  Alert.alert('提示', '文件应用功能暂时不可用');
-                  return;
-                }
-                
                 // 打开文件选择器
                 const result = await DocumentPicker.getDocumentAsync({
                   type: '*/*',
@@ -318,15 +310,6 @@ const KnowledgePointDetailPage = ({ knowledgePoint, onBack, userSection }) => {
             text: '从相册选择',
             onPress: async () => {
               try {
-                // 检查是否有expo-image-picker
-                let ImagePicker;
-                try {
-                  ImagePicker = require('expo-image-picker').ImagePicker;
-                } catch (importError) {
-                  console.warn('expo-image-picker not available');
-                  Alert.alert('提示', '相册功能暂时不可用');
-                  return;
-                }
                 
                 // 请求相册权限
                 const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -388,15 +371,6 @@ const KnowledgePointDetailPage = ({ knowledgePoint, onBack, userSection }) => {
             text: '拍照',
             onPress: async () => {
               try {
-                // 检查是否有expo-image-picker
-                let ImagePicker;
-                try {
-                  ImagePicker = require('expo-image-picker').ImagePicker;
-                } catch (importError) {
-                  console.warn('expo-image-picker not available');
-                  Alert.alert('提示', '相机功能暂时不可用');
-                  return;
-                }
                 
                 // 请求相机权限
                 const { status } = await ImagePicker.requestCameraPermissionsAsync();
