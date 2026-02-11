@@ -19,6 +19,8 @@ const TabContent = ({
     { id: 3, name: '会议记录.pdf', type: 'pdf', size: '3.2MB', date: '2023-12-15' },
   ]);
 
+
+
   // 动画值
   const userCardOpacity = useRef(new Animated.Value(0)).current;
   const userCardTranslateY = useRef(new Animated.Value(20)).current;
@@ -128,11 +130,6 @@ const TabContent = ({
         }
       ]}
     >
-      <View style={styles.headerSection}>
-        <Text style={styles.tabTitle}>社区</Text>
-        <Text style={styles.tabDescription}>用户可以搜索、查看、下载公司各部门创建的文件</Text>
-      </View>
-      
       {/* 搜索栏 - 优化设计 */}
       <Animated.View 
         style={[
@@ -155,6 +152,27 @@ const TabContent = ({
           <MaterialCommunityIcons name="filter-variant" size={20} color="#6B7280" />
         </TouchableOpacity>
       </Animated.View>
+      
+      {/* 统计卡片 */}
+      <View style={styles.statsCard}>
+        <View style={styles.statItem}>
+          <MaterialCommunityIcons name="folder-multiple-outline" size={24} color="#3B82F6" />
+          <Text style={styles.statValue}>{professions.length}</Text>
+          <Text style={styles.statLabel}>专业分类</Text>
+        </View>
+        <View style={styles.statDivider} />
+        <View style={styles.statItem}>
+          <MaterialCommunityIcons name="file-document-outline" size={24} color="#3B82F6" />
+          <Text style={styles.statValue}>128</Text>
+          <Text style={styles.statLabel}>共享文件</Text>
+        </View>
+        <View style={styles.statDivider} />
+        <View style={styles.statItem}>
+          <MaterialCommunityIcons name="account-group-outline" size={24} color="#3B82F6" />
+          <Text style={styles.statValue}>42</Text>
+          <Text style={styles.statLabel}>活跃用户</Text>
+        </View>
+      </View>
       
       {/* 专业分类 */}
       <View style={styles.sectionHeader}>
@@ -181,6 +199,40 @@ const TabContent = ({
         ))}
       </Animated.View>
       
+      {/* 最近更新 */}
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>最近更新</Text>
+        <TouchableOpacity style={styles.viewAllButton} activeOpacity={0.7}>
+          <Text style={styles.viewAllText}>查看全部</Text>
+          <MaterialCommunityIcons name="chevron-right" size={16} color="#3B82F6" />
+        </TouchableOpacity>
+      </View>
+      <View style={styles.recentUpdates}>
+        <View style={styles.updateItem}>
+          <View style={[styles.updateIcon, { backgroundColor: '#EFF6FF' }]}>
+            <MaterialCommunityIcons name="file-document" size={24} color="#3B82F6" />
+          </View>
+          <View style={styles.updateInfo}>
+            <Text style={styles.updateTitle}>2026年度财务预算</Text>
+            <Text style={styles.updateMeta}>财务部 · 2小时前</Text>
+          </View>
+          <TouchableOpacity style={styles.updateAction}>
+            <MaterialCommunityIcons name="download-outline" size={20} color="#6B7280" />
+          </TouchableOpacity>
+        </View>
+        <View style={styles.updateItem}>
+          <View style={[styles.updateIcon, { backgroundColor: '#FEF3C7' }]}>
+            <MaterialCommunityIcons name="chart-line" size={24} color="#F59E0B" />
+          </View>
+          <View style={styles.updateInfo}>
+            <Text style={styles.updateTitle}>Q1销售业绩分析</Text>
+            <Text style={styles.updateMeta}>销售部 · 5小时前</Text>
+          </View>
+          <TouchableOpacity style={styles.updateAction}>
+            <MaterialCommunityIcons name="download-outline" size={20} color="#6B7280" />
+          </TouchableOpacity>
+        </View>
+      </View>
 
     </Animated.View>
   );
@@ -361,7 +413,7 @@ const TabContent = ({
                 {
                   opacity: filesSectionOpacity,
                   transform: [
-                    { 
+                    {
                       translateY: filesSectionTranslateY.interpolate({
                         inputRange: [0, 1],
                         outputRange: [20, 0]
@@ -394,6 +446,8 @@ const TabContent = ({
           ))}
         </View>
       </Animated.View>
+
+
     </ScrollView>
   );
 
@@ -430,6 +484,8 @@ const TabContent = ({
     Alert.alert('上传文件', '请选择要上传的文件');
   };
 
+
+
   return (
     <ScrollView style={styles.container}>
       {selectedTab === 'community' && renderCommunityContent()}
@@ -448,6 +504,7 @@ const styles = StyleSheet.create({
   communityContainer: {
     flex: 1,
     padding: 16,
+    paddingBottom: 80,
   },
   privateContainer: {
     flex: 1,
@@ -526,6 +583,82 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'space-between',
     marginBottom: 24,
+  },
+  // 统计卡片
+  statsCard: {
+    flexDirection: 'row',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 24,
+    marginBottom: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  statItem: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  statValue: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: '#111827',
+    marginVertical: 8,
+  },
+  statLabel: {
+    fontSize: 14,
+    color: '#6B7280',
+    textAlign: 'center',
+  },
+  statDivider: {
+    width: 1,
+    backgroundColor: '#E5E7EB',
+    marginHorizontal: 20,
+  },
+  // 最近更新
+  recentUpdates: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  updateItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6',
+  },
+  updateIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 16,
+  },
+  updateInfo: {
+    flex: 1,
+  },
+  updateTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#111827',
+    marginBottom: 4,
+  },
+  updateMeta: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  updateAction: {
+    padding: 8,
+    borderRadius: 8,
   },
   // 最近文件
   recentFilesContainer: {
@@ -836,6 +969,28 @@ const styles = StyleSheet.create({
   },
   fileItemWrapper: {
     width: '100%',
+  },
+  fileNameHighlight: {
+    color: '#3B82F6',
+    fontWeight: '600',
+  },
+  fileDepartment: {
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 2,
+  },
+  fileDepartmentHighlight: {
+    color: '#3B82F6',
+    fontWeight: '500',
+  },
+  fileActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  fileActionButton: {
+    padding: 8,
+    borderRadius: 8,
+    marginLeft: 4,
   },
   // 设置部分
   settingsSection: {

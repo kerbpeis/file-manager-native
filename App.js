@@ -23,6 +23,8 @@ import TabContent from './components/TabContent';
 import BottomNav from './components/BottomNav';
 import DepartmentPage from './components/DepartmentPage';
 import AttendancePage from './components/AttendancePage';
+import SectionRoomPage from './components/SectionRoomPage';
+import KnowledgePointDetailPage from './components/KnowledgePointDetailPage';
 
 // 导入模拟数据
 import { professions } from './data/mockData';
@@ -38,7 +40,18 @@ export default function App() {
     name: '',
     showPassword: false,
     emailError: '',
-    passwordError: ''
+    passwordError: '',
+    userDepartment: '生产技术部',
+    userSection: '采煤管理室',
+    userPermissions: {
+      departments: {
+        '生产技术部': ['view', 'upload', 'download', 'modify', 'delete'],
+        '技术部': ['view', 'download'],
+        '产品部': ['view', 'download'],
+        '市场部': ['view', 'download'],
+        '设计部': ['view', 'download']
+      }
+    }
   });
   
   // 应用界面状态
@@ -50,7 +63,11 @@ export default function App() {
     searchText: '',
     showDepartmentPage: false,
     selectedProfession: null,
-    showAttendancePage: false
+    showAttendancePage: false,
+    showSectionRoomPage: false,
+    selectedDepartment: null,
+    showKnowledgePointDetail: false,
+    selectedKnowledgePoint: null
   });
   
   // 解构状态以便使用
@@ -62,7 +79,10 @@ export default function App() {
     name,
     showPassword,
     emailError,
-    passwordError
+    passwordError,
+    userDepartment,
+    userSection,
+    userPermissions
   } = authState;
   
   const {
@@ -73,7 +93,11 @@ export default function App() {
     searchText,
     showDepartmentPage,
     selectedProfession,
-    showAttendancePage
+    showAttendancePage,
+    showSectionRoomPage,
+    selectedDepartment,
+    showKnowledgePointDetail,
+    selectedKnowledgePoint
   } = uiState;
   // 使用导入的专业分类数据
   // 动画值
@@ -89,7 +113,9 @@ export default function App() {
       ...prev, 
       selectedTab: tab,
       showDepartmentPage: false,
-      showAttendancePage: false
+      showAttendancePage: false,
+      showSectionRoomPage: false,
+      selectedDepartment: null
     }));
     
     const animationConfig = {
@@ -224,6 +250,42 @@ export default function App() {
     }));
   }, []);
   
+  // 处理科室点击事件，导航到资料室页面
+  const handleDepartmentPress = useCallback((department) => {
+    setUiState(prev => ({
+      ...prev,
+      showSectionRoomPage: true,
+      selectedDepartment: department
+    }));
+  }, []);
+  
+  // 处理资料室页面返回
+  const handleBackFromSectionRoom = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showSectionRoomPage: false,
+      selectedDepartment: null
+    }));
+  }, []);
+  
+  // 处理知识点点击事件，导航到知识点详情页面
+  const handleKnowledgePointPress = useCallback((knowledgePoint) => {
+    setUiState(prev => ({
+      ...prev,
+      showKnowledgePointDetail: true,
+      selectedKnowledgePoint: knowledgePoint
+    }));
+  }, []);
+  
+  // 处理知识点详情页面返回
+  const handleBackFromKnowledgePoint = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showKnowledgePointDetail: false,
+      selectedKnowledgePoint: null
+    }));
+  }, []);
+  
   // 处理登录/注册 (使用 useCallback 优化)
   const handleAuth = useCallback((email, password) => {
     // 模拟登录/注册，移除部门分配功能
@@ -241,7 +303,14 @@ export default function App() {
     }));
   }, []);
   
-  // 文件权限检查功能已移除
+  // 文件权限检查功能
+  const checkFilePermission = useCallback((department, action) => {
+    if (!userPermissions || !userPermissions.departments) {
+      return false;
+    }
+    const departmentPermissions = userPermissions.departments[department];
+    return departmentPermissions ? departmentPermissions.includes(action) : false;
+  }, [userPermissions]);
   
   // 处理退出登录 (使用 useCallback 优化)
   const handleLogout = useCallback(() => {
@@ -539,52 +608,54 @@ export default function App() {
               transform: [{ translateX: contentTranslateX }],
             }
           ]}>
-            {/* 顶部导航栏 */}
-            <View style={styles.topNavBar}>
-              <TouchableOpacity 
-                style={styles.menuButton} 
-                onPress={() => {
-                  // 确保在点击菜单按钮时，动画能够正确执行
-                  setUiState(prev => {
-                    const newState = !prev.showNavigationMenu;
-                    // 优化导航栏宽度，更适合移动设备
-                    const menuWidth = Math.min(260, Dimensions.get('window').width * 0.75);
-                    
-                    // 动画效果 - 平移动画 + 透明度动画
-                    Animated.parallel([
-                      Animated.timing(contentTranslateX, {
-                        toValue: newState ? menuWidth : 0,
-                        duration: 250,
-                        useNativeDriver: false,
-                      }),
-                      Animated.timing(menuOpacity, {
-                        toValue: newState ? 1 : 0,
-                        duration: 200,
-                        useNativeDriver: false,
-                      }),
-                      Animated.timing(overlayOpacity, {
-                        toValue: newState ? 1 : 0,
-                        duration: 200,
-                        useNativeDriver: false,
-                      })
-                    ]).start();
-                    
-                    return {
-                      ...prev,
-                      showNavigationMenu: newState
-                    };
-                  });
-                }}
-              >
-                <MaterialCommunityIcons name="menu" size={24} color="#1F2937" />
-              </TouchableOpacity>
-              <Text style={styles.topNavTitle}>
-                {showDepartmentPage ? selectedProfession?.name : 'Gemini'}
-              </Text>
-              <View style={styles.topNavRight}>
-                <MaterialCommunityIcons name="bell-outline" size={24} color="#6B7280" />
+            {/* 顶部导航栏 - 仅在非DepartmentPage时显示 */}
+            {!showDepartmentPage && (
+              <View style={styles.topNavBar}>
+                <TouchableOpacity 
+                  style={styles.menuButton} 
+                  onPress={() => {
+                    // 确保在点击菜单按钮时，动画能够正确执行
+                    setUiState(prev => {
+                      const newState = !prev.showNavigationMenu;
+                      // 优化导航栏宽度，更适合移动设备
+                      const menuWidth = Math.min(260, Dimensions.get('window').width * 0.75);
+                      
+                      // 动画效果 - 平移动画 + 透明度动画
+                      Animated.parallel([
+                        Animated.timing(contentTranslateX, {
+                          toValue: newState ? menuWidth : 0,
+                          duration: 250,
+                          useNativeDriver: false,
+                        }),
+                        Animated.timing(menuOpacity, {
+                          toValue: newState ? 1 : 0,
+                          duration: 200,
+                          useNativeDriver: false,
+                        }),
+                        Animated.timing(overlayOpacity, {
+                          toValue: newState ? 1 : 0,
+                          duration: 200,
+                          useNativeDriver: false,
+                        })
+                      ]).start();
+                      
+                      return {
+                        ...prev,
+                        showNavigationMenu: newState
+                      };
+                    });
+                  }}
+                >
+                  <MaterialCommunityIcons name="menu" size={24} color="#1F2937" />
+                </TouchableOpacity>
+                <Text style={styles.topNavTitle}>
+                  {showSectionRoomPage ? selectedDepartment : selectedTab === 'community' ? '社区' : selectedTab === 'private' ? '我的' : 'Gemini'}
+                </Text>
+                <View style={styles.topNavRight}>
+                  <MaterialCommunityIcons name="bell-outline" size={24} color="#6B7280" />
+                </View>
               </View>
-            </View>
+            )}
             
             {/* 主内容区域 */}
             <View style={styles.contentArea}>
@@ -593,10 +664,29 @@ export default function App() {
                   onBack={handleBackFromAttendance} 
                   onMenuPress={toggleNavigationMenu}
                 />
+              ) : showKnowledgePointDetail ? (
+                <KnowledgePointDetailPage 
+                  knowledgePoint={selectedKnowledgePoint}
+                  onBack={handleBackFromKnowledgePoint}
+                  userSection={userSection}
+                />
+              ) : showSectionRoomPage ? (
+                <SectionRoomPage 
+                  profession={selectedProfession}
+                  department={selectedDepartment}
+                  onBack={handleBackFromSectionRoom}
+                  userDepartment={userDepartment}
+                  userSection={userSection}
+                  onKnowledgePointPress={handleKnowledgePointPress}
+                />
               ) : showDepartmentPage ? (
                 <DepartmentPage 
                   profession={selectedProfession}
                   onBack={handleBackToCommunity}
+                  onDepartmentPress={handleDepartmentPress}
+                  userDepartment={userDepartment}
+                  userSection={userSection}
+                  checkFilePermission={checkFilePermission}
                 />
               ) : (
                 /* 使用TabContent组件替代原有的tab内容实现 */
