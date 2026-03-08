@@ -3,6 +3,9 @@ import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Animated, Alert, 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment, userSection, checkFilePermission }) => {
+  console.log('=== DepartmentPage 渲染 ===');
+  console.log('接收到的 profession:', profession);
+  console.log('profession.subcategories:', profession?.subcategories);
   // 动画值
   const professionCardOpacity = useRef(new Animated.Value(0)).current;
   const professionCardTranslateY = useRef(new Animated.Value(20)).current;

@@ -1,37 +1,64 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Animated, Alert, Platform, TextInput } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import Mammoth from 'mammoth'; // Word 解析库
+import XLSX from 'xlsx'; // Excel 解析库
+import StorageManager from '../utils/StorageManager';
 
-const SectionRoomPage = ({ profession, department, userDepartment, userSection, onBack, onKnowledgePointPress }) => {
+// 条件导入 AsyncStorage，只在非 web 平台使用
+let AsyncStorage;
+if (Platform.OS !== 'web') {
+  try {
+    // 尝试导入AsyncStorage（不使用.default，因为在React Native中可能不是默认导出）
+    const AsyncStorageModule = require('@react-native-async-storage/async-storage');
+    AsyncStorage = AsyncStorageModule.default || AsyncStorageModule;
+  } catch (error) {
+    console.warn('AsyncStorage 未安装，仅在 web 平台运行');
+  }
+}
+
+const SectionRoomPage = ({ profession, department, userDepartment, userSection, onBack, onKnowledgePointPress, onUpdateKnowledgePoint }) => {
   // 动画值
   const headerOpacity = useRef(new Animated.Value(0)).current;
   const headerTranslateY = useRef(new Animated.Value(20)).current;
   const actionsOpacity = useRef(new Animated.Value(0)).current;
   const actionsTranslateY = useRef(new Animated.Value(20)).current;
-  const filesOpacity = useRef(new Animated.Value(0)).current;
+  const filesOpacity = useRef(new Animated.Value(1)).current; // 临时改为 1，测试是否能显示
   const filesTranslateY = useRef(new Animated.Value(20)).current;
   const activityOpacity = useRef(new Animated.Value(0)).current;
   const activityTranslateY = useRef(new Animated.Value(20)).current;
   const scaleAnim = useRef(new Animated.Value(1)).current;
-  
+
+  // 搜索框 focus 状态
+  const [searchFocused, setSearchFocused] = useState(false);
+  // 搜索框展开状态
+  const [searchExpanded, setSearchExpanded] = useState(false);
+
   // 搜索状态
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchKeyword, setSearchKeyword] = useState(''); // 实际用于过滤的关键词
   
   // 排序状态
   const [sortBy, setSortBy] = useState('name'); // name, files, recent
   const [sortOrder, setSortOrder] = useState('asc'); // asc, desc
+  
+  // 选中的工具按钮
+  const [selectedTool, setSelectedTool] = useState(null);
   
 
   
   // 最近访问历史
   const [recentlyViewed, setRecentlyViewed] = useState([]);
   
-  // 收藏状态
-  const [favorites, setFavorites] = useState([]);
-  
-  // 批量选择状态
+  //批量选择状态
   const [selectedPoints, setSelectedPoints] = useState([]);
   const [isBatchMode, setIsBatchMode] = useState(false);
+  
+  // 显示删除悬浮按钮
+  const [showDeleteButton, setShowDeleteButton] = useState(false);
+  
+  // 单个知识点选择状态（用于重命名）
+  const [selectedKnowledgePoint, setSelectedKnowledgePoint] = useState(null);
   
   // 添加到最近访问
   const addToRecentlyViewed = (point) => {
@@ -45,26 +72,25 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     });
   };
   
-  // 切换收藏状态
-  const toggleFavorite = (pointId) => {
-    setFavorites(prev => {
-      if (prev.includes(pointId)) {
-        return prev.filter(id => id !== pointId);
-      } else {
-        return [...prev, pointId];
-      }
-    });
-  };
-  
-  // 检查是否已收藏
-  const isFavorite = (pointId) => {
-    return favorites.includes(pointId);
-  };
-  
-  // 切换批量模式
+  //切换批模式
   const toggleBatchMode = () => {
-    setIsBatchMode(!isBatchMode);
-    setSelectedPoints([]);
+    const newBatchMode = !isBatchMode;
+    console.log('=== toggleBatchMode 被调用 ===');
+    console.log('当前 isBatchMode:', isBatchMode);
+    console.log('新的 isBatchMode:', newBatchMode);
+    
+    setIsBatchMode(newBatchMode);
+    setShowDeleteButton(newBatchMode); // 显示/隐藏删除按钮
+    if (!newBatchMode) {
+      setSelectedPoints([]); // 退出批量模式时清空选择
+    }
+    console.log('状态已更新，showDeleteButton:', newBatchMode);
+    console.log('===========================');
+    
+    // 强制刷新
+    setTimeout(() => {
+      console.log('延迟检查 - isBatchMode 应该已经是:', newBatchMode);
+    }, 100);
   };
   
   // 切换知识点选择状态
@@ -90,26 +116,94 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   // 批量删除
   const batchDelete = () => {
     if (selectedPoints.length === 0) {
-      Alert.alert('提示', '请先选择要删除的知识点');
+      console.log('没有选中的知识点，跳过删除');
+      if (Platform.OS === 'web') {
+        alert('请先选择要删除的知识点');
+      } else {
+        Alert.alert('提示', '请先选择要删除的知识点');
+      }
       return;
     }
-    Alert.alert(
-      '批量删除',
-      `确定要删除选中的 ${selectedPoints.length} 个知识点吗？`,
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '确定',
-          style: 'destructive',
-          onPress: () => {
-            setKnowledgePoints(prevPoints => prevPoints.filter(p => !selectedPoints.includes(p.id)));
-            setSelectedPoints([]);
-            setIsBatchMode(false);
-            Alert.alert('删除成功', `已删除 ${selectedPoints.length} 个知识点`);
+    
+    console.log('=== 开始批量删除知识点 ===');
+    console.log('选中的知识点 ID:', selectedPoints);
+    console.log('当前知识点总数:', knowledgePoints.length);
+    
+    // 执行删除操作
+    const performDelete = async () => {
+      try {
+        console.log('执行删除操作...');
+        
+        // 从知识点中删除选中的知识点
+        const newPoints = knowledgePoints.filter(p => !selectedPoints.includes(p.id));
+        console.log('删除后知识点数量:', newPoints.length);
+        
+        // 检查是否有知识点被删除
+        if (newPoints.length === knowledgePoints.length) {
+          console.log('没有知识点被删除');
+          if (Platform.OS === 'web') {
+            alert('没有知识点被删除，请检查选择的知识点是否存在');
+          } else {
+            Alert.alert('提示', '没有知识点被删除，请检查选择的知识点是否存在');
           }
+          return;
         }
-      ]
-    );
+        
+        // 先更新状态
+        setKnowledgePoints(newPoints);
+        
+        // 然后保存数据到存储
+        await saveKnowledgePoints(newPoints);
+        console.log('数据已保存到存储');
+        
+        // 重置选择状态和批量模式
+        setSelectedPoints([]);
+        setIsBatchMode(false);
+        
+        console.log('删除成功，已成功删除', selectedPoints.length, '个知识点');
+        
+        // 显示成功提示
+        if (Platform.OS === 'web') {
+          alert(`成功删除 ${knowledgePoints.length - newPoints.length} 个知识点`);
+        } else {
+          Alert.alert('成功', `已成功删除 ${knowledgePoints.length - newPoints.length} 个知识点`);
+        }
+      } catch (error) {
+        console.error('批量删除知识点失败:', error);
+        if (Platform.OS === 'web') {
+          alert(`删除知识点失败，请重试。\n${error.message || '未知错误'}`);
+        } else {
+          Alert.alert('错误', `删除知识点失败，请重试。\n${error.message || '未知错误'}`);
+        }
+      }
+    };
+    
+    // 显示确认对话框 - Web 端使用 confirm，移动端使用 Alert
+    if (Platform.OS === 'web') {
+      const confirmed = window.confirm(
+        `确认批量删除\n\n数量：${selectedPoints.length} 个知识点\n操作：永久删除\n提示：此操作不可恢复，请谨慎操作。`
+      );
+      if (confirmed) {
+        performDelete();
+      }
+    } else {
+      // 移动端使用 Alert
+      Alert.alert(
+        '确认批量删除',
+        `数量：${selectedPoints.length} 个知识点\n操作：永久删除\n提示：此操作不可恢复，请谨慎操作。`,
+        [
+          {
+            text: '取消',
+            style: 'cancel'
+          },
+          {
+            text: '删除',
+            style: 'destructive',
+            onPress: performDelete
+          }
+        ]
+      );
+    }
   };
   
   // 检查是否已选择
@@ -129,6 +223,357 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   const [importMode, setImportMode] = useState('incremental'); // 'incremental', 'full'
   const [importData, setImportData] = useState([]);
   const [selectedExportKnowledgePoints, setSelectedExportKnowledgePoints] = useState([]);
+  
+  // Web 端处理导入文件
+  const handleImportFile = () => {
+    // 创建隐藏的文件输入元素 - 支持文件夹选择
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.multiple = true; // 支持多选
+    // 支持选择文件夹
+    fileInput.webkitdirectory = true;
+    fileInput.directory = true;
+    
+    // 文件选择后的处理
+    fileInput.onchange = async (e) => {
+      const files = Array.from(e.target.files);
+      if (files.length === 0) return;
+      
+      console.log('选择的文件数量:', files.length);
+      setImportStatus('uploading');
+      setImportProgress(10);
+      
+      try {
+        // 按文件夹分组文件
+        const folderMap = new Map();
+        
+        // 处理所有选中的文件
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          console.log(`处理文件 ${i + 1}/${files.length}:`, file.name);
+          console.log(`文件路径:`, file.webkitRelativePath);
+          
+          // 获取文件夹名（webkitRelativePath 格式: "文件夹名/文件名"）
+          const relativePath = file.webkitRelativePath;
+          const folderName = relativePath.split('/')[0];
+          
+          if (!folderMap.has(folderName)) {
+            folderMap.set(folderName, []);
+          }
+          folderMap.get(folderName).push(file);
+          
+          // 更新进度
+          setImportProgress(10 + Math.round((i + 1) / files.length * 40));
+        }
+        
+        if (folderMap.size === 0) {
+          Alert.alert('提示', '未找到有效的文件夹');
+          setImportStatus(null);
+          return;
+        }
+        
+        setImportProgress(60);
+        
+        // 显示确认对话框
+        const confirmed = window.confirm(
+          `确认导入\n\n文件夹数量：${folderMap.size} 个\n总文件数：${files.length} 个\n导入模式：${importMode === 'incremental' ? '增量导入' : '全量导入（将覆盖现有数据）'}\n\n是否继续？`
+        );
+        
+        if (!confirmed) {
+          setImportStatus(null);
+          return;
+        }
+        
+        // 执行导入
+        performFolderImport(folderMap);
+        
+      } catch (error) {
+        console.error('导入失败:', error);
+        setImportStatus('error');
+        Alert.alert('错误', `导入失败：${error.message}`);
+        setImportStatus(null);
+      }
+    };
+    
+    // 触发文件选择
+    fileInput.click();
+  };
+  
+  // 辅助函数：读取文件为文本
+  const readFileAsText = (file, isBinary = false) => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (event) => resolve(event.target.result);
+      reader.onerror = () => reject(new Error('文件读取失败'));
+      
+      if (isBinary) {
+        // 读取为 ArrayBuffer（用于 Word 和 Excel）
+        reader.readAsArrayBuffer(file);
+      } else {
+        // 读取为文本（用于 JSON 和 CSV）
+        reader.readAsText(file, 'UTF-8');
+      }
+    });
+  };
+  
+  // 解析 Word 文档 (.docx)
+  const parseWordDocument = async (arrayBuffer) => {
+    try {
+      // 使用 mammoth 解析 Word 文档
+      const result = await Mammoth.extractRawText({ arrayBuffer: arrayBuffer });
+      const text = result.value;
+      
+      console.log('Word 文档内容预览:', text.substring(0, 500));
+      
+      // 尝试从文本中提取知识点
+      // 假设每行是一个知识点
+      const lines = text.split('\n').filter(line => line.trim().length > 0);
+      const knowledgePoints = [];
+      
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line.length > 2 && line.length < 200) { // 过滤太短或太长的行
+          knowledgePoints.push({
+            name: line,
+            description: '',
+            category: '导入知识',
+          });
+        }
+      }
+      
+      console.log('从 Word 提取了', knowledgePoints.length, '个知识点');
+      return knowledgePoints;
+      
+    } catch (error) {
+      console.error('Word 解析失败:', error);
+      throw new Error(`Word 文件解析失败：${error.message}`);
+    }
+  };
+  
+  // 解析 Excel 文件 (.xlsx, .xls)
+  const parseExcelFile = (arrayBuffer) => {
+    try {
+      // 使用 xlsx 解析 Excel
+      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+      
+      // 获取第一个工作表
+      const firstSheetName = workbook.SheetNames[0];
+      const worksheet = workbook.Sheets[firstSheetName];
+      
+      // 转换为 JSON
+      const jsonData = XLSX.utils.sheet_to_json(worksheet);
+      
+      console.log('Excel 数据预览:', jsonData.slice(0, 3));
+      
+      // 映射为标准格式
+      const knowledgePoints = jsonData.map(row => ({
+        name: row['名称'] || row['name'] || row['标题'] || row['title'] || row['A'] || '未命名知识点',
+        description: row['描述'] || row['description'] || row['说明'] || row['desc'] || row['B'] || '',
+        category: row['分类'] || row['category'] || row['类别'] || row['C'] || '默认分类',
+        department: row['部门'] || row['department'] || row['D'] || '',
+        profession: row['专业'] || row['profession'] || row['E'] || '',
+        section: row['章节'] || row['section'] || row['F'] || '',
+      }));
+      
+      console.log('从 Excel 提取了', knowledgePoints.length, '个知识点');
+      return knowledgePoints;
+      
+    } catch (error) {
+      console.error('Excel 解析失败:', error);
+      throw new Error(`Excel 文件解析失败：${error.message}`);
+    }
+  };
+  
+  // CSV 解析函数（简化版）
+  const parseCSV = (csvText) => {
+    const lines = csvText.split('\n').filter(line => line.trim());
+    if (lines.length < 2) return [];
+    
+    // 假设第一行是表头
+    const headers = lines[0].split(',').map(h => h.trim());
+    const data = [];
+    
+    for (let i = 1; i < lines.length; i++) {
+      const values = lines[i].split(',').map(v => v.trim());
+      if (values.length !== headers.length) continue;
+      
+      const item = {};
+      headers.forEach((header, index) => {
+        item[header] = values[index];
+      });
+      data.push(item);
+    }
+    
+    return data;
+  };
+  
+  // 执行导入操作
+  const performImport = async (importedData) => {
+    try {
+      console.log('=== 开始执行导入 ===');
+      console.log('原始导入数据:', importedData);
+      
+      setImportProgress(90);
+      
+      // 使用函数式更新确保获取最新的状态
+      setKnowledgePoints(prevPoints => {
+        console.log('当前知识点数量:', prevPoints.length);
+        
+        let newPoints;
+        if (importMode === 'full') {
+          // 全量导入：覆盖所有数据
+          newPoints = importedData.map((item, index) => ({
+            id: Date.now() + index,
+            name: item.name || item.title || item.名称 || `导入知识点${index + 1}`,
+            description: item.description || item.desc || '',
+            category: item.category || item.分类 || '默认分类', // 添加 category 字段
+            files: [],
+            department: item.department || department,
+            profession: item.profession || profession,
+            section: item.section || '',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }));
+          console.log('全量导入模式，新知识点数量:', newPoints.length);
+        } else {
+          // 增量导入：合并数据
+          newPoints = [
+            ...prevPoints,
+            ...importedData.map((item, index) => ({
+              id: Date.now() + index,
+              name: item.name || item.title || item.名称 || `导入知识点${index + 1}`,
+              description: item.description || item.desc || '',
+              category: item.category || item.分类 || '默认分类', // 添加 category 字段
+              files: [],
+              department: item.department || department,
+              profession: item.profession || profession,
+              section: item.section || '',
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            }))
+          ];
+          console.log('增量导入模式，合并后知识点数量:', newPoints.length);
+        }
+        
+        console.log('准备更新状态...');
+        console.log('新知识点列表:', newPoints.slice(0, 3)); // 只显示前 3 个
+        
+        // 异步保存数据
+        saveKnowledgePoints(newPoints).then(() => {
+          console.log('数据已保存到存储');
+        });
+        
+        console.log('状态已更新');
+        return newPoints;
+      });
+      
+      setImportProgress(100);
+      setImportStatus('completed');
+      
+      // 显示成功提示
+      setTimeout(() => {
+        Alert.alert('成功', `成功导入 ${importedData.length} 个知识点！`);
+        setImportStatus(null);
+        setImportProgress(0);
+      }, 500);
+      
+    } catch (error) {
+      console.error('导入失败:', error);
+      setImportStatus('error');
+      Alert.alert('错误', `导入失败：${error.message}`);
+      setImportStatus(null);
+    }
+  };
+  
+  // 执行文件夹导入操作
+  const performFolderImport = async (folderMap) => {
+    try {
+      console.log('=== 开始执行文件夹导入 ===');
+      console.log('文件夹数量:', folderMap.size);
+      
+      setImportProgress(90);
+      
+      // 使用函数式更新确保获取最新的状态
+      setKnowledgePoints(prevPoints => {
+        console.log('当前知识点数量:', prevPoints.length);
+        
+        let newPoints;
+        const folderKnowledgePoints = [];
+        let index = 0;
+        
+        // 为每个文件夹创建一个知识点
+        folderMap.forEach((files, folderName) => {
+          folderKnowledgePoints.push({
+            id: Date.now() + index,
+            name: folderName,
+            description: `从文件夹 ${folderName} 导入的知识点`,
+            category: '导入知识',
+            fileCount: files.length,
+            icon: files.length > 1 ? 'folder' : 'file-document',
+            department: department,
+            profession: profession,
+            section: '',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            files: files.map((file, fileIndex) => ({
+              id: Date.now() + index * 1000 + fileIndex,
+              name: file.name,
+              type: file.type.split('/')[1] || 'file',
+              size: formatFileSize(file.size),
+              date: today
+            }))
+          });
+          index++;
+        });
+        
+        if (importMode === 'full') {
+          // 全量导入：覆盖所有数据
+          newPoints = folderKnowledgePoints;
+          console.log('全量导入模式，新知识点数量:', newPoints.length);
+        } else {
+          // 增量导入：合并数据
+          newPoints = [...prevPoints, ...folderKnowledgePoints];
+          console.log('增量导入模式，合并后知识点数量:', newPoints.length);
+        }
+        
+        console.log('准备更新状态...');
+        console.log('新知识点列表:', newPoints.slice(-folderKnowledgePoints.length)); // 只显示新添加的
+        
+        // 异步保存数据
+        saveKnowledgePoints(newPoints).then(() => {
+          console.log('数据已保存到存储');
+          
+          // 保存每个知识点的文件到存储
+          folderKnowledgePoints.forEach(point => {
+            if (point.files && point.files.length > 0) {
+              StorageManager.saveFilesForKnowledgePoint(point.id, point.files).then(() => {
+                console.log(`知识点 ${point.name} 的文件已保存到存储`);
+              });
+            }
+          });
+        });
+        
+        console.log('状态已更新');
+        return newPoints;
+      });
+      
+      setImportProgress(100);
+      setImportStatus('completed');
+      
+      // 显示成功提示
+      setTimeout(() => {
+        Alert.alert('成功', `成功导入 ${folderMap.size} 个知识点！`);
+        setImportStatus(null);
+        setImportProgress(0);
+      }, 500);
+      
+    } catch (error) {
+      console.error('导入失败:', error);
+      setImportStatus('error');
+      Alert.alert('错误', `导入失败：${error.message}`);
+      setImportStatus(null);
+    }
+  };
   
   // 打开导入导出模态框
   const openImportExportModal = () => {
@@ -389,7 +834,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
               date: today
             }))
           };
-          setKnowledgePoints(prevPoints => [...prevPoints, newKnowledgePoint]);
+          updateKnowledgePoints(prevPoints => [...prevPoints, newKnowledgePoint]);
           Alert.alert('导入成功', `已成功导入 ${files.length} 个文件并创建了新知识点`);
           closeImportExportModal();
         }, 1000);
@@ -424,33 +869,171 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     return null;
   };
   
-  // 模拟知识点数据
-  const [knowledgePoints, setKnowledgePoints] = useState([
-    { id: 1, name: '安全操作规程', description: '包含所有安全操作的详细规定', fileCount: 5, icon: 'shield-check', department: department, category: '安全', createdAt: yesterday, updatedAt: yesterday, files: [
-      { id: 1, name: '安全操作规程.pdf', type: 'pdf', size: '2.5MB', date: '2024-01-15' },
-      { id: 2, name: '紧急情况下的安全措施.docx', type: 'document', size: '1.8MB', date: '2024-01-10' },
-      { id: 3, name: '安全检查清单.md', type: 'markdown', size: '0.5MB', date: '2024-01-08' },
-      { id: 4, name: '安全培训资料.pdf', type: 'pdf', size: '3.2MB', date: '2024-01-07' },
-      { id: 5, name: '安全事故案例分析.docx', type: 'document', size: '2.1MB', date: '2024-01-05' }
-    ]},
-    { id: 2, name: '设备维护', description: '设备日常维护和故障处理', fileCount: 8, icon: 'wrench', department: department, category: '设备', createdAt: today, updatedAt: today, files: [
-      { id: 1, name: '设备维护手册.pdf', type: 'pdf', size: '4.2MB', date: '2024-01-12' },
-      { id: 2, name: '常见故障处理方法.docx', type: 'document', size: '2.8MB', date: '2024-01-10' },
-      { id: 3, name: '定期维护计划.md', type: 'markdown', size: '0.8MB', date: '2024-01-08' }
-    ]},
-    { id: 3, name: '工艺流程', description: '详细的生产工艺流程说明', fileCount: 3, icon: 'flow-chart', department: department, category: '工艺', createdAt: yesterday, updatedAt: today, files: [
-      { id: 1, name: '工艺流程说明.pdf', type: 'pdf', size: '3.5MB', date: '2024-01-15' },
-      { id: 2, name: '工艺流程图表.docx', type: 'document', size: '2.2MB', date: '2024-01-12' },
-      { id: 3, name: '流程优化建议.md', type: 'markdown', size: '0.9MB', date: '2024-01-10' }
-    ]},
-    { id: 4, name: '质量标准', description: '产品质量检验标准和方法', fileCount: 6, icon: 'check-circle', department: department, category: '质量', createdAt: yesterday, updatedAt: yesterday, files: [] },
-    { id: 5, name: '应急处理', description: '突发事件的应急处理方案', fileCount: 4, icon: 'alert-circle', department: department, category: '应急', createdAt: today, updatedAt: today, files: [] },
-    { id: 6, name: '技术参数', description: '各类设备和工艺的技术参数', fileCount: 7, icon: 'cog', department: department, category: '设备', createdAt: yesterday, updatedAt: yesterday, files: [] },
-  ]);
+  // 知识点数据
+  const [knowledgePoints, setKnowledgePoints] = useState([]);
+
+  // 保存知识点数据到存储
+  const saveKnowledgePoints = React.useCallback(async (points) => {
+    try {
+      console.log('开始保存知识点数据:', points);
+      const jsonValue = JSON.stringify(points);
+      // 使用 department 的 name 属性作为存储键的一部分
+      const departmentName = typeof department === 'string' ? department : department.name;
+      console.log('使用存储键:', `knowledgePoints_${departmentName}`);
+      if (Platform.OS === 'web') {
+        // Web平台使用localStorage
+        try {
+          localStorage.setItem(`knowledgePoints_${departmentName}`, jsonValue);
+          console.log('localStorage保存成功', `knowledgePoints_${departmentName}`);
+        } catch (localStorageError) {
+          console.error('localStorage操作失败:', localStorageError);
+        }
+      } else {
+        // 移动平台使用AsyncStorage
+        if (AsyncStorage) {
+          try {
+            await AsyncStorage.setItem(`knowledgePoints_${departmentName}`, jsonValue);
+            console.log('AsyncStorage保存成功', `knowledgePoints_${departmentName}`);
+          } catch (asyncStorageError) {
+            console.log('AsyncStorage操作失败');
+          }
+        } else {
+          console.warn('AsyncStorage 未可用，无法保存数据');
+        }
+      }
+      console.log('知识点数据保存操作完成', `knowledgePoints_${departmentName}`);
+    } catch (e) {
+      console.error('保存知识点数据失败:', e);
+    }
+  }, [department]);
+
+  // 从存储加载知识点数据
+  const loadKnowledgePoints = React.useCallback(async () => {
+    try {
+      let jsonValue;
+      // 使用 department 的 name 属性作为存储键的一部分
+      const departmentName = typeof department === 'string' ? department : department.name;
+      if (Platform.OS === 'web') {
+        // Web平台使用localStorage
+        try {
+          jsonValue = localStorage.getItem(`knowledgePoints_${departmentName}`);
+        } catch (localStorageError) {
+          console.error('localStorage操作失败，使用默认数据:', localStorageError);
+          jsonValue = null;
+        }
+      } else {
+        // 移动平台使用AsyncStorage
+        if (AsyncStorage) {
+          try {
+            jsonValue = await AsyncStorage.getItem(`knowledgePoints_${departmentName}`);
+          } catch (asyncStorageError) {
+            console.log('AsyncStorage操作失败，使用默认数据');
+            jsonValue = null;
+          }
+        } else {
+          console.warn('AsyncStorage 未可用，使用默认数据');
+          jsonValue = null;
+        }
+      }
+      
+      if (jsonValue !== null) {
+        const parsedData = JSON.parse(jsonValue);
+        setKnowledgePoints(parsedData);
+        const departmentName = typeof department === 'string' ? department : department.name;
+        console.log('知识点数据已加载', `knowledgePoints_${departmentName}`);
+      } else {
+        // 初始默认数据
+        const defaultPoints = [
+          { id: 1, name: '设备维护', description: '设备日常维护和故障处理', fileCount: 8, icon: 'wrench', department: department, category: '设备', createdAt: today, updatedAt: today, files: [
+            { id: 1, name: '设备维护手册.pdf', type: 'pdf', size: '4.2MB', date: '2024-01-12' },
+            { id: 2, name: '常见故障处理方法.docx', type: 'document', size: '2.8MB', date: '2024-01-10' },
+            { id: 3, name: '定期维护计划.md', type: 'markdown', size: '0.8MB', date: '2024-01-08' }
+          ]},
+          { id: 2, name: '工艺流程', description: '详细的生产工艺流程说明', fileCount: 3, icon: 'flow-chart', department: department, category: '工艺', createdAt: yesterday, updatedAt: today, files: [
+            { id: 1, name: '工艺流程说明.pdf', type: 'pdf', size: '3.5MB', date: '2024-01-15' },
+            { id: 2, name: '工艺流程图表.docx', type: 'document', size: '2.2MB', date: '2024-01-12' },
+            { id: 3, name: '流程优化建议.md', type: 'markdown', size: '0.9MB', date: '2024-01-10' }
+          ]},
+          { id: 3, name: '质量标准', description: '产品质量检验标准和方法', fileCount: 6, icon: 'check-circle', department: department, category: '质量', createdAt: yesterday, updatedAt: yesterday, files: [] },
+          { id: 4, name: '应急处理', description: '突发事件的应急处理方案', fileCount: 4, icon: 'alert-circle', department: department, category: '应急', createdAt: today, updatedAt: today, files: [] },
+          { id: 5, name: '技术参数', description: '各类设备和工艺的技术参数', fileCount: 7, icon: 'cog', department: department, category: '设备', createdAt: yesterday, updatedAt: yesterday, files: [] },
+        ];
+        setKnowledgePoints(defaultPoints);
+        saveKnowledgePoints(defaultPoints);
+      }
+    } catch (e) {
+      console.error('加载知识点数据失败:', e);
+    }
+  }, [department, saveKnowledgePoints]);
+
+  // 包装setKnowledgePoints以自动保存
+  const updateKnowledgePoints = (newPoints) => {
+    // 计算新的知识点数据
+    let newPointsArray;
+    if (typeof newPoints === 'function') {
+      // 如果 newPoints 是函数，先计算出结果
+      newPointsArray = newPoints(knowledgePoints);
+    } else {
+      // 如果 newPoints 是数组，直接使用
+      newPointsArray = newPoints;
+    }
+    
+    // 先更新状态
+    setKnowledgePoints(newPointsArray);
+    // 然后保存数据
+    saveKnowledgePoints(newPointsArray);
+  };
+  
+  // 更新单个知识点
+  const handleUpdateKnowledgePoint = (updatedKnowledgePoint) => {
+    updateKnowledgePoints(prevPoints => 
+      prevPoints.map(point => 
+        point.id === updatedKnowledgePoint.id ? updatedKnowledgePoint : point
+      )
+    );
+  };
+
+  // 组件挂载时和 department 变化时加载数据
+  useEffect(() => {
+    loadKnowledgePoints();
+  }, [department, loadKnowledgePoints]);
 
   // 检查用户权限
   const isUserSection = userSection === department;
-
+  
+  // 过滤知识点
+  const filteredKnowledgePoints = knowledgePoints.filter(point => {
+    if (!searchKeyword.trim()) return true;
+    const query = searchKeyword.toLowerCase();
+    return (
+      point.name.toLowerCase().includes(query) ||
+      point.description.toLowerCase().includes(query) ||
+      point.category.toLowerCase().includes(query)
+    );
+  }).sort((a, b) => {
+    // 新创建的知识点优先显示在顶部
+    const aIsNew = a.name === '新知识点' && a.description === '请编辑知识点描述';
+    const bIsNew = b.name === '新知识点' && b.description === '请编辑知识点描述';
+    
+    if (aIsNew && !bIsNew) return -1;
+    if (!aIsNew && bIsNew) return 1;
+    
+    //然后按原有排序规则
+    if (sortBy === 'name') {
+      return sortOrder === 'asc' 
+        ? a.name.localeCompare(b.name)
+        : b.name.localeCompare(a.name);
+    } else if (sortBy === 'files') {
+      return sortOrder === 'asc' 
+        ? a.fileCount - b.fileCount
+        : b.fileCount - a.fileCount;
+    } else if (sortBy === 'recent') {
+      return sortOrder === 'asc' 
+        ? new Date(a.updatedAt) - new Date(b.updatedAt)
+        : new Date(b.updatedAt) - new Date(a.updatedAt);
+    }
+    return 0;
+  });
 
 
   // 获取专业对应的颜色
@@ -522,19 +1105,6 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
 
   const professionColor = getColorForProfession(profession?.name);
 
-  // 过滤知识点
-  const filteredKnowledgePoints = knowledgePoints.filter(point => {
-    if (!searchQuery.trim()) return true;
-    const query = searchQuery.toLowerCase();
-    return point.name.toLowerCase().includes(query);
-  }).sort((a, b) => {
-    if (sortBy === 'name') {
-      return a.name.localeCompare(b.name);
-    } else if (sortBy === 'files') {
-      return b.fileCount - a.fileCount;
-    }
-    return 0;
-  });
 
   return (
     <View style={styles.container}>
@@ -548,7 +1118,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
         </TouchableOpacity>
         <Text style={styles.topNavTitle}>{department} 资料室</Text>
         <View style={styles.topNavRight}>
-          <MaterialCommunityIcons name="bell-outline" size={24} color="#6B7280" />
+          {/* 移除铃铛图标 */}
         </View>
       </View>
       
@@ -571,27 +1141,69 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             </Text>
           </View>
         </Animated.View>
-        
 
-        
+          {/* 搜索图标按钮 - 点击展开搜索框 */}
+          <TouchableOpacity
+            style={[styles.searchToggleButton, { borderColor: searchExpanded ? professionColor : '#E5E7EB' }]}
+            onPress={() => setSearchExpanded(!searchExpanded)}
+            activeOpacity={0.7}
+          >
+            <MaterialCommunityIcons
+              name="magnify"
+              size={22}
+              color={searchExpanded ? professionColor : '#6B7280'}
+            />
+          </TouchableOpacity>
 
-        
-        {/* 知识点操作按钮 */}
-        <Animated.View 
-          style={[
-            styles.actionButtons, 
-            {
-              opacity: actionsOpacity,
-              transform: [{ translateY: actionsTranslateY }]
-            }
-          ]}
-        >
-          {isUserSection && (
+          {/* 可展开的搜索框 */}
+          {searchExpanded && (
+            <Animated.View
+              style={[styles.searchExpandContainer, { borderColor: searchFocused ? professionColor : '#E5E7EB' }]}
+            >
+              <TextInput
+                style={[styles.searchInput, { color: '#111827' }]}
+                placeholder="搜索知识点..."
+                placeholderTextColor="#9CA3AF"
+                value={searchQuery}
+                onChangeText={(text) => setSearchQuery(text)}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => {
+                  setSearchFocused(false);
+                  if (!searchQuery) setSearchExpanded(false);
+                }}
+                onSubmitEditing={() => setSearchKeyword(searchQuery)}
+                autoFocus
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity
+                  style={styles.clearSearchButton}
+                  onPress={() => {
+                    setSearchQuery('');
+                    setSearchKeyword('');
+                  }}
+                >
+                  <MaterialCommunityIcons name="close-circle" size={18} color="#9CA3AF" />
+                </TouchableOpacity>
+              )}
+            </Animated.View>
+          )}
+
+          {/* 知识点操作按钮 */}
+          <Animated.View
+            style={[
+              styles.actionButtons,
+              {
+                opacity: actionsOpacity,
+                transform: [{ translateY: actionsTranslateY }]
+              }
+            ]}
+          >
+            {isUserSection && (
             <>
-              <TouchableOpacity 
-                style={[styles.actionButton, { backgroundColor: professionColor }]}
+              <TouchableOpacity
+                style={[styles.actionButton, selectedTool === 'add' && styles.actionButtonActive]}
                 onPress={() => {
-                  // 直接创建空白知识点
+                  setSelectedTool('add');
                   const newKnowledgePoint = {
                     id: Date.now(),
                     name: '新知识点',
@@ -603,682 +1215,293 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                     updatedAt: today,
                     files: []
                   };
-                  setKnowledgePoints(prevPoints => [...prevPoints, newKnowledgePoint]);
-                  Alert.alert(
-                    '添加成功', 
-                    '知识点已添加，请点击知识点进入详情页上传文件',
-                    [
-                      {
-                        text: '确定',
-                        onPress: () => {
-                          // 自动进入知识点详情页
-                          if (onKnowledgePointPress) {
-                            onKnowledgePointPress(newKnowledgePoint);
-                          }
-                        }
-                      }
-                    ]
-                  );
-                }} 
-                activeOpacity={0.7}
-              >
-                <MaterialCommunityIcons name="plus" size={20} color="#FFFFFF" />
-                <Text style={styles.actionButtonText}>添加</Text>
-              </TouchableOpacity>
-              <TouchableOpacity 
-                style={[styles.actionButton, styles.secondaryActionButton]}
-                activeOpacity={0.7}
-                onPress={toggleBatchMode}
-              >
-                <MaterialCommunityIcons 
-                  name={isBatchMode ? "close" : "checkbox-multiple-marked"} 
-                  size={20} 
-                  color={professionColor} 
-                />
-                <Text style={[styles.actionButtonText, { color: professionColor }]}>
-                  {isBatchMode ? '取消' : '批量'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity 
-                style={[styles.actionButton, styles.secondaryActionButton]}
-                activeOpacity={0.7}
-                onPress={() => {
-                  console.log('=== Import button pressed ===');
-                  
-                  // 检查是否在Web环境中
-                  const isWeb = typeof document !== 'undefined';
-                  
-                  if (!isWeb) {
-                    // 在移动设备上显示友好的提示
-                    Alert.alert('提示', '此功能仅在电脑端可用，请使用电脑端导入文件夹');
-                    return;
-                  }
-                  
-                  // 直接打开文件夹选择对话框
-                  console.log('Opening folder selector for import...');
-                  
-                  try {
-                    // 创建文件夹输入元素
-                    const folderInput = document.createElement('input');
-                    folderInput.type = 'file';
-                    folderInput.webkitdirectory = 'true';
-                    folderInput.directory = 'true';
-                    folderInput.style.position = 'fixed';
-                    folderInput.style.top = '-100px';
-                    folderInput.style.left = '-100px';
-                    folderInput.style.opacity = '0';
-                    
-                    console.log('Folder input created:', folderInput);
-                    
-                    // 添加到文档
-                    document.body.appendChild(folderInput);
-                    console.log('Folder input added to document');
-                    
-                    // 处理文件夹选择
-                    folderInput.onchange = function(event) {
-                      console.log('=== Folder input onchange event ===');
-                      const files = event.target.files;
-                      console.log('Selected folder files:', files);
-                      console.log('Number of files:', files ? files.length : 0);
-                      
-                      if (files && files.length > 0) {
-                        console.log('=== Processing folder files ===');
-                        
-                        // 从文件路径中提取文件夹名称
-                        let folderName = '导入的知识点';
-                        if (files.length > 0) {
-                          const firstFile = files[0];
-                          if (firstFile.webkitRelativePath) {
-                            // 从webkitRelativePath中提取文件夹名称
-                            const pathParts = firstFile.webkitRelativePath.split('/');
-                            if (pathParts.length > 0) {
-                              folderName = pathParts[0];
-                            }
-                          }
-                        }
-                        
-                        console.log('Extracted folder name:', folderName);
-                        
-                        // 开始导入过程
-                        setImportStatus('validating');
-                        setImportProgress(30);
-                        setTimeout(() => {
-                          setImportStatus('processing');
-                          setImportProgress(70);
-                          setTimeout(() => {
-                            setImportStatus('completed');
-                            setImportProgress(100);
-                            setTimeout(() => {
-                              // 自动创建新知识点
-                              const newKnowledgePoint = {
-                                id: Date.now(),
-                                name: folderName,
-                                description: `从文件夹 ${folderName} 导入创建的知识点`,
-                                fileCount: files.length,
-                                icon: 'folder',
-                                department: department,
-                                createdAt: today,
-                                updatedAt: today,
-                                files: Array.from(files).map((file, index) => ({
-                                  id: Date.now() + index,
-                                  name: file.name,
-                                  type: file.type.split('/')[1] || 'file',
-                                  size: formatFileSize(file.size),
-                                  date: today
-                                }))
-                              };
-                              
-                              setKnowledgePoints(prevPoints => [...prevPoints, newKnowledgePoint]);
-                              Alert.alert('导入成功', `已成功导入 ${files.length} 个文件并创建了知识点 "${folderName}"`);
-                              
-                              // 清理
-                              document.body.removeChild(folderInput);
-                            }, 1000);
-                          }, 2000);
-                        }, 1500);
-                      } else {
-                        console.log('No folder selected');
-                        Alert.alert('提示', '请选择至少一个文件夹');
-                        // 清理
-                        document.body.removeChild(folderInput);
-                      }
-                    };
-                    
-                    // 触发点击
-                    console.log('Triggering click on folder input...');
-                    setTimeout(() => {
-                      try {
-                        folderInput.click();
-                        console.log('Folder input click triggered successfully');
-                      } catch (clickError) {
-                        console.error('Error triggering folder input click:', clickError);
-                        Alert.alert('提示', '请确保您在电脑端使用此功能');
-                        document.body.removeChild(folderInput);
-                      }
-                    }, 100);
-                    
-                  } catch (error) {
-                    console.error('Error in import button:', error);
-                    Alert.alert('提示', '请确保您在电脑端使用此功能');
-                  }
+                  updateKnowledgePoints(prevPoints => [newKnowledgePoint, ...prevPoints]);
+                  Alert.alert('添加成功', '新知识点已创建并置于列表顶部');
+                  // 3秒后重置选中状态
+                  setTimeout(() => setSelectedTool(null), 3000);
+                }}
+                activeOpacity={0.9}
+                onPressIn={() => {
+                  // 按下时的缩放动画
+                  Animated.spring(scaleAnim, {
+                    toValue: 0.95,
+                    useNativeDriver: true,
+                  }).start();
+                }}
+                onPressOut={() => {
+                  // 松开时的恢复动画
+                  Animated.spring(scaleAnim, {
+                    toValue: 1,
+                    friction: 4,
+                    tension: 40,
+                    useNativeDriver: true,
+                  }).start();
                 }}
               >
-                <MaterialCommunityIcons name="folder-upload" size={20} color={professionColor} />
-                <Text style={[styles.actionButtonText, { color: professionColor }]}>导入</Text>
+                <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+                  <MaterialCommunityIcons 
+                    name="plus" 
+                    size={20} 
+                    color={selectedTool === 'add' ? '#FFFFFF' : '#6B7280'} 
+                  />
+                  <Text style={[styles.actionButtonText, selectedTool === 'add' && styles.actionButtonTextActive]}>添加</Text>
+                </Animated.View>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.actionButton, selectedTool === 'delete' && styles.actionButtonActive]}
+                activeOpacity={0.9}
+                onPress={() => {
+                  setSelectedTool('delete');
+                  // 切换批量模式：第一次点击开启，第二次点击关闭
+                  toggleBatchMode();
+                  // 3 秒后重置选中状态
+                  setTimeout(() => setSelectedTool(null), 3000);
+                }}
+                onPressIn={() => {
+                  Animated.spring(scaleAnim, {
+                    toValue: 0.95,
+                    useNativeDriver: true,
+                  }).start();
+                }}
+                onPressOut={() => {
+                  Animated.spring(scaleAnim, {
+                    toValue: 1,
+                    friction: 4,
+                    tension: 40,
+                    useNativeDriver: true,
+                  }).start();
+                }}
+              >
+                <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+                  <MaterialCommunityIcons
+                    name={isBatchMode ? "close" : "delete-outline"}
+                    size={20}
+                    color={selectedTool === 'delete' ? '#FFFFFF' : '#6B7280'}
+                  />
+                  <Text style={[styles.actionButtonText, selectedTool === 'delete' && styles.actionButtonTextActive]}>
+                    {isBatchMode ? '取消' : '删除'}
+                  </Text>
+                </Animated.View>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.actionButton, selectedTool === 'import' && styles.actionButtonActive]}
+                activeOpacity={0.9}
+                onPress={() => {
+                  if (Platform.OS === 'web') {
+                    // Web 端：触发文件选择
+                    handleImportFile();
+                  } else {
+                    setSelectedTool('import');
+                    Alert.alert('提示', '此功能仅在电脑端可用');
+                    // 3 秒后重置选中状态
+                    setTimeout(() => setSelectedTool(null), 3000);
+                  }
+                }}
+                onPressIn={() => {
+                  Animated.spring(scaleAnim, {
+                    toValue: 0.95,
+                    useNativeDriver: true,
+                  }).start();
+                }}
+                onPressOut={() => {
+                  Animated.spring(scaleAnim, {
+                    toValue: 1,
+                    friction: 4,
+                    tension: 40,
+                    useNativeDriver: true,
+                  }).start();
+                }}
+              >
+                <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+                  <MaterialCommunityIcons 
+                    name="folder-upload" 
+                    size={20} 
+                    color={selectedTool === 'import' ? '#FFFFFF' : '#6B7280'} 
+                  />
+                  <Text style={[styles.actionButtonText, selectedTool === 'import' && styles.actionButtonTextActive]}>导入</Text>
+                </Animated.View>
               </TouchableOpacity>
             </>
-          )}
-          <TouchableOpacity 
-            style={[styles.actionButton, styles.secondaryActionButton]}
-            activeOpacity={0.7}
-          >
-            <MaterialCommunityIcons name="lightbulb-on" size={20} color={professionColor} />
-            <Text style={[styles.actionButtonText, { color: professionColor }]}>搜索</Text>
-          </TouchableOpacity>
-        </Animated.View>
-
-        {/* 最近访问 */}
-        {recentlyViewed.length > 0 && (
-          <Animated.View 
-            style={[
-              styles.recentSection, 
-              {
-                opacity: filesOpacity,
-                transform: [{ translateY: filesTranslateY }]
-              }
-            ]}
-          >
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>最近访问</Text>
-              <TouchableOpacity
-                onPress={() => setRecentlyViewed([])}
-              >
-                <Text style={[styles.viewAllText, { color: professionColor }]}>清空</Text>
-              </TouchableOpacity>
-            </View>
-            <ScrollView 
-              horizontal 
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.recentList}
-            >
-              {recentlyViewed.map((point, index) => (
-                <TouchableOpacity
-                  key={point.id}
-                  style={styles.recentCard}
-                  onPress={() => {
-                    addToRecentlyViewed(point);
-                    if (onKnowledgePointPress) {
-                      onKnowledgePointPress(point);
-                    }
-                  }}
-                >
-                  <View style={[styles.recentCardContent, { borderLeftColor: professionColor }]}>
-                    <Text style={styles.recentCardTitle}>{point.name}</Text>
-                    <Text style={styles.recentCardMeta}>{point.fileCount} 个文件</Text>
-                  </View>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+            )}
           </Animated.View>
-        )}
 
         {/* 知识点列表 */}
-        <Animated.View 
-          style={[
-            styles.filesSection, 
-            {
-              opacity: filesOpacity,
-              transform: [{ translateY: filesTranslateY }]
-            }
-          ]}
-        >
-          <View style={styles.sectionHeader}>
-            {isBatchMode ? (
-              <>
-                <TouchableOpacity
-                  style={styles.selectAllButton}
-                  onPress={toggleSelectAll}
-                >
-                  <MaterialCommunityIcons 
-                    name={selectedPoints.length === filteredKnowledgePoints.length ? "checkbox-marked" : "checkbox-blank-outline"} 
-                    size={20} 
-                    color={professionColor} 
-                  />
-                  <Text style={styles.selectAllText}>
-                    {selectedPoints.length === filteredKnowledgePoints.length ? '取消全选' : '全选'}
-                  </Text>
-                </TouchableOpacity>
-                <View style={styles.sectionHeaderRight}>
-                  <Text style={styles.selectedCountText}>
-                    已选择 {selectedPoints.length} 个
-                  </Text>
+        <Animated.View
+         style={[
+           styles.filesSection,
+           {
+             opacity: filesOpacity,
+             transform: [{ translateY: filesTranslateY }]
+           }
+         ]}
+       >
+         <View style={styles.basketHeader}>
+           <View style={styles.basketTitleContainer}>
+             <View style={styles.basketTitleDot} />
+             <Text style={styles.basketTitle}>知识篮子</Text>
+           </View>
+                     
+           {/* 删除按钮 - 与知识篮子同一水平 */}
+           {showDeleteButton && (
+             <TouchableOpacity
+               style={[styles.containerDeleteButton, { marginLeft: 'auto', marginRight: 12 }]}
+               activeOpacity={0.8}
+               onPress={() => {
+                 console.log('=== 点击容器右上角删除按钮 ===');
+                 if (selectedPoints.length === 0) {
+                   // 如果没有选中任何知识点，退出批量模式
+                   console.log('未选中任何知识点，退出批量模式');
+                   toggleBatchMode();
+                 } else {
+                   // 有选中的知识点，执行删除
+                   console.log('删除选中的知识点数量:', selectedPoints.length);
+                   batchDelete();
+                 }
+               }}
+             >
+               <MaterialCommunityIcons name="delete" size={24} color="#FFFFFF" />
+               {selectedPoints.length > 0 && (
+                 <View style={styles.deleteBadge}>
+                   <Text style={styles.deleteBadgeText}>{selectedPoints.length}</Text>
+                 </View>
+               )}
+             </TouchableOpacity>
+           )}
+                     
+           <TouchableOpacity 
+            style={styles.basketDropdown} 
+            activeOpacity={0.7}
+            onPress={() => {
+              // 切换排序方式
+              if (sortBy === 'name') {
+                setSortBy('recent');
+              } else if (sortBy === 'recent') {
+                setSortBy('files');
+              } else {
+                setSortBy('name');
+              }
+              // 切换排序顺序
+              setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
+            }}
+          >
+            <Text style={styles.basketDropdownText}>排序</Text>
+            <MaterialCommunityIcons name="chevron-down" size={16} color="#6B7280" />
+          </TouchableOpacity>
+         </View>
+       
+         {/* 知识篮子容器 */}
+         <View style={styles.knowledgeBasketContainer}>
+           {/* 知识点列表 */}
+           {filteredKnowledgePoints.length > 0 ? (
+              <ScrollView 
+                style={styles.knowledgeList}
+                showsVerticalScrollIndicator={true}
+                contentContainerStyle={styles.knowledgeListContent}
+              >
+                {filteredKnowledgePoints.map((point, index) => (
                   <TouchableOpacity
-                    style={[
-                    styles.batchDeleteButton, 
-                    {
-                      backgroundColor: '#EF4444',
-                      shadowColor: '#EF4444',
-                      shadowOffset: { width: 0, height: 2 },
-                      shadowOpacity: 0.3,
-                      shadowRadius: 4,
-                      elevation: 4,
-                      paddingHorizontal: 16,
-                      paddingVertical: 8,
-                    }
-                  ]}
-                    onPress={batchDelete}
-                  >
-                    <MaterialCommunityIcons name="delete" size={16} color="#FFFFFF" />
-                    <Text style={[styles.batchDeleteText, { color: '#FFFFFF' }]}>删除</Text>
-                  </TouchableOpacity>
-                </View>
-              </>
-            ) : (
-              <>
-                <Text style={styles.sectionTitle}>知识点</Text>
-                <View style={styles.sectionHeaderRight}>
-                  <TouchableOpacity
-                    style={styles.sortButton}
+                    key={point.id}
+                    style={[styles.knowledgeCard, index === filteredKnowledgePoints.length - 1 && styles.knowledgeCardLast]}
                     onPress={() => {
-                      Alert.alert(
-                        '排序方式',
-                        '选择知识点排序方式',
-                        [
-                          {
-                            text: '按名称排序',
-                            onPress: () => setSortBy('name')
-                          },
-                          {
-                            text: '按文件数量排序',
-                            onPress: () => setSortBy('files')
-                          },
-                          {
-                            text: '取消',
-                            style: 'cancel'
-                          }
-                        ]
-                      );
+                      if (isBatchMode) {
+                        togglePointSelection(point.id);
+                      } else if (onKnowledgePointPress) {
+                        onKnowledgePointPress(point, handleUpdateKnowledgePoint, { department, profession });
+                      }
+                    }}
+                    onLongPress={() => {
+                      if (!isBatchMode) {
+                        toggleBatchMode();
+                        togglePointSelection(point.id);
+                      }
+                    }}
+                    activeOpacity={0.9}
+                    onPressIn={() => {
+                      Animated.spring(scaleAnim, {
+                        toValue: 0.98,
+                        useNativeDriver: true,
+                      }).start();
+                    }}
+                    onPressOut={() => {
+                      Animated.spring(scaleAnim, {
+                        toValue: 1,
+                        friction: 4,
+                        tension: 40,
+                        useNativeDriver: true,
+                      }).start();
                     }}
                   >
-                    <MaterialCommunityIcons name="sort" size={20} color="#6B7280" />
-                    <Text style={styles.sortButtonText}>排序</Text>
-                  </TouchableOpacity>
-                  <Text style={styles.sectionSubtitle}>
-                    {filteredKnowledgePoints.length} 个知识点
-                  </Text>
-                </View>
-              </>
-            )}
-          </View>
-          <ScrollView 
-            showsVerticalScrollIndicator={false} 
-            style={styles.knowledgeGrid}
-            contentContainerStyle={styles.knowledgeGridContent}
-          >
-            {filteredKnowledgePoints.length > 0 ? (
-              filteredKnowledgePoints.map((point, index) => (
-                <TouchableOpacity 
-                  key={point.id} 
-                  style={[
-                    styles.knowledgeCard,
-                    {
-                      borderLeftWidth: 4, 
-                      borderLeftColor: professionColor,
-                      shadowColor: '#000',
-                      shadowOffset: { width: 0, height: 4 },
-                      shadowOpacity: 0.12,
-                      shadowRadius: 8,
-                      elevation: 4,
-                      opacity: isPointSelected(point.id) ? 0.9 : 1,
-                      backgroundColor: isPointSelected(point.id) ? '#EFF6FF' : '#F9FAFB',
-                      borderWidth: isPointSelected(point.id) ? 2 : 1,
-                      borderColor: isPointSelected(point.id) ? professionColor : '#E5E7EB',
-                    }
-                  ]}
-                  activeOpacity={0.9}
-                  onPressIn={() => {
-                    // 这里可以添加简单的样式变化作为触摸反馈
-                  }}
-                  onPressOut={() => {
-                    // 恢复原始样式
-                  }}
-                  onPress={() => {
-                    if (isBatchMode) {
-                      togglePointSelection(point.id);
-                    } else {
-                      // 添加到最近访问
-                      addToRecentlyViewed(point);
-                      // 调用父组件传递的知识点点击处理函数
-                      if (onKnowledgePointPress) {
-                        onKnowledgePointPress(point);
-                      }
-                    }
-                  }}
-                >
-                  <View style={styles.knowledgeCardContent}>
-                    {isBatchMode && (
-                      <TouchableOpacity 
-                        style={styles.checkbox}
-                        onPress={() => togglePointSelection(point.id)}
-                        activeOpacity={0.7}
-                      >
-                        <MaterialCommunityIcons 
-                          name={isPointSelected(point.id) ? "checkbox-marked" : "checkbox-blank-outline"} 
-                          size={20} 
-                          color={isPointSelected(point.id) ? professionColor : "#6B7280"} 
-                        />
-                      </TouchableOpacity>
-                    )}
-                    <View style={[styles.knowledgeInfo, { paddingLeft: isBatchMode ? 12 : 0 }]}>
-                      <View style={styles.knowledgeHeader}>
-                        <Text style={[
-                          styles.knowledgeName,
-                          { fontWeight: '700', letterSpacing: -0.2 }
-                        ]}>
-                          {point.name}
-                        </Text>
-                        {!isBatchMode && (
-                          <>
-                            {getPointStatus(point) === 'new' && (
-                              <View style={[styles.statusBadge, { backgroundColor: '#10B981' }]}>
-                                <Text style={styles.statusBadgeText}>新添加</Text>
-                              </View>
-                            )}
-                            {getPointStatus(point) === 'updated' && (
-                              <View style={[styles.statusBadge, { backgroundColor: '#3B82F6' }]}>
-                                <Text style={styles.statusBadgeText}>最近更新</Text>
-                              </View>
-                            )}
-                          </>
-                        )}
+                    <Animated.View style={{ transform: [{ scale: scaleAnim }], flexDirection: 'row', alignItems: 'center', width: '100%', position: 'relative' }}>
+                      {/* 标签 */}
+                      <View style={styles.knowledgeTag}>
+                        <Text style={styles.knowledgeTagText}>#</Text>
                       </View>
-
-                    </View>
-                  </View>
-                  <View style={styles.knowledgeCardRight}>
-                    {/* 收藏按钮 */}
-                    <TouchableOpacity 
-                      style={styles.favoriteButton}
-                      onPress={() => toggleFavorite(point.id)}
-                      activeOpacity={0.7}
-                    >
-                      <MaterialCommunityIcons 
-                        name={isFavorite(point.id) ? "star" : "star-outline"} 
-                        size={20} 
-                        color={isFavorite(point.id) ? "#F59E0B" : "#6B7280"} 
-                      />
-                    </TouchableOpacity>
-                    {isUserSection && (
-                      <TouchableOpacity 
-                        style={styles.manageButton}
-                        onPress={() => Alert.alert(
-                          '管理知识点',
-                          `选择对 ${point.name} 的操作`,
-                          [
-                            { text: '重命名', onPress: () => {
-                              // 实现交互式重命名功能
-                              Alert.prompt(
-                                '重命名知识点',
-                                `请输入 ${point.name} 的新名称`,
-                                [
-                                  { text: '取消', style: 'cancel' },
-                                  {
-                                    text: '确定',
-                                    onPress: (newName) => {
-                                      if (newName && newName.trim()) {
-                                        setKnowledgePoints(prevPoints => prevPoints.map(p => 
-                                          p.id === point.id ? { ...p, name: newName.trim() } : p
-                                        ));
-                                        Alert.alert('重命名成功', `知识点已重命名为 ${newName.trim()}`);
-                                      } else {
-                                        Alert.alert('错误', '知识点名称不能为空');
-                                      }
-                                    }
-                                  }
-                                ],
-                                'plain-text',
-                                point.name
-                              );
-                            }},
-                            { text: '导入文件', onPress: () => {
-                              // 知识点内导入功能
-                              Alert.alert(
-                                '导入文件',
-                                `选择要导入到 ${point.name} 的文件或文件夹`,
-                                [
-                                  { text: '取消', style: 'cancel' },
-                                  {
-                                    text: '选择单个文件',
-                                    onPress: () => {
-                                      // 模拟选择单个文件
-                                      Alert.alert('选择文件', '请选择要导入的文件');
-                                      // 模拟导入过程
-                                      setTimeout(() => {
-                                        const newFile = {
-                                          id: Date.now(),
-                                          name: '导入的文件.pdf',
-                                          type: 'pdf',
-                                          size: '3.2MB',
-                                          date: new Date().toISOString().split('T')[0]
-                                        };
-                                        setKnowledgePoints(prevPoints => prevPoints.map(p => 
-                                          p.id === point.id 
-                                            ? { 
-                                                ...p, 
-                                                files: [...p.files, newFile],
-                                                fileCount: p.fileCount + 1
-                                              } 
-                                            : p
-                                        ));
-                                        Alert.alert('导入成功', '文件已成功导入到知识点');
-                                      }, 1000);
-                                    }
-                                  },
-                                  {
-                                    text: '选择文件夹',
-                                    onPress: () => {
-                                      // 模拟选择文件夹
-                                      Alert.alert('选择文件夹', '请选择要导入的文件夹');
-                                      // 模拟导入过程
-                                      setTimeout(() => {
-                                        const newFiles = [
-                                          {
-                                            id: Date.now(),
-                                            name: '文件夹文件1.pdf',
-                                            type: 'pdf',
-                                            size: '2.1MB',
-                                            date: new Date().toISOString().split('T')[0]
-                                          },
-                                          {
-                                            id: Date.now() + 1,
-                                            name: '文件夹文件2.docx',
-                                            type: 'document',
-                                            size: '1.8MB',
-                                            date: new Date().toISOString().split('T')[0]
-                                          }
-                                        ];
-                                        setKnowledgePoints(prevPoints => prevPoints.map(p => 
-                                          p.id === point.id 
-                                            ? { 
-                                                ...p, 
-                                                files: [...p.files, ...newFiles],
-                                                fileCount: p.fileCount + newFiles.length
-                                              } 
-                                            : p
-                                        ));
-                                        Alert.alert('导入成功', `文件夹中的 ${newFiles.length} 个文件已成功导入到知识点`);
-                                      }, 1500);
-                                    }
-                                  }
-                                ]
-                              );
-                            }},
-                            { text: '上传文件', onPress: () => {
-                              // 实现文件上传功能
-                              Alert.alert(
-                                '上传文件',
-                                `选择要上传到 ${point.name} 的文件`,
-                                [
-                                  { text: '取消', style: 'cancel' },
-                                  {
-                                    text: '选择PDF文件',
-                                    onPress: () => {
-                                      // 模拟上传PDF文件
-                                      const newFile = {
-                                        id: Date.now(),
-                                        name: '新上传的文件.pdf',
-                                        type: 'pdf',
-                                        size: '2.5MB',
-                                        date: new Date().toISOString().split('T')[0]
-                                      };
-                                      setKnowledgePoints(prevPoints => prevPoints.map(p => 
-                                        p.id === point.id 
-                                          ? { 
-                                              ...p, 
-                                              files: [...p.files, newFile],
-                                              fileCount: p.fileCount + 1
-                                            } 
-                                          : p
-                                      ));
-                                      Alert.alert('上传成功', 'PDF文件已成功上传');
-                                    }
-                                  },
-                                  {
-                                    text: '选择Word文件',
-                                    onPress: () => {
-                                      // 模拟上传Word文件
-                                      const newFile = {
-                                        id: Date.now(),
-                                        name: '新上传的文件.docx',
-                                        type: 'document',
-                                        size: '1.8MB',
-                                        date: new Date().toISOString().split('T')[0]
-                                      };
-                                      setKnowledgePoints(prevPoints => prevPoints.map(p => 
-                                        p.id === point.id 
-                                          ? { 
-                                              ...p, 
-                                              files: [...p.files, newFile],
-                                              fileCount: p.fileCount + 1
-                                            } 
-                                          : p
-                                      ));
-                                      Alert.alert('上传成功', 'Word文件已成功上传');
-                                    }
-                                  },
-                                  {
-                                    text: '选择Markdown文件',
-                                    onPress: () => {
-                                      // 模拟上传Markdown文件
-                                      const newFile = {
-                                        id: Date.now(),
-                                        name: '新上传的文件.md',
-                                        type: 'markdown',
-                                        size: '0.5MB',
-                                        date: new Date().toISOString().split('T')[0]
-                                      };
-                                      setKnowledgePoints(prevPoints => prevPoints.map(p => 
-                                        p.id === point.id 
-                                          ? { 
-                                              ...p, 
-                                              files: [...p.files, newFile],
-                                              fileCount: p.fileCount + 1
-                                            } 
-                                          : p
-                                      ));
-                                      Alert.alert('上传成功', 'Markdown文件已成功上传');
-                                    }
-                                  }
-                                ]
-                              );
-                            }},
-                            { text: '删除', style: 'destructive', onPress: () => {
-                              Alert.alert(
-                                '删除知识点',
-                                `确定要删除 ${point.name} 吗？`,
-                                [
-                                  { text: '取消', style: 'cancel' },
-                                  {
-                                    text: '确定',
-                                    style: 'destructive',
-                                    onPress: () => {
-                                      setKnowledgePoints(prevPoints => prevPoints.filter(p => p.id !== point.id));
-                                      Alert.alert('删除成功', `知识点 ${point.name} 已删除`);
-                                    }
-                                  }
-                                ]
-                              );
-                            }},
-                            { text: '取消', style: 'cancel' }
-                          ]
-                        )} 
-                        activeOpacity={0.7}
-                      >
-                        <MaterialCommunityIcons name="dots-vertical" size={20} color="#6B7280" />
-                      </TouchableOpacity>
-                    )}
-                    <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
-                  </View>
-                </TouchableOpacity>
-              ))
+                      
+                      {/* 知识点内容 */}
+                      <View style={styles.knowledgeContent}>
+                        <Text style={styles.knowledgeName} numberOfLines={2}>{point.name}</Text>
+                      </View>
+                      
+                      {/* 箭头 */}
+                      <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+                      
+                      {/* 圆形勾选框 - 绝对定位在右侧 */}
+                      {isBatchMode && (
+                        <TouchableOpacity
+                          style={{
+                            position: 'absolute',
+                            top: '50%',
+                            right: 16,
+                            marginTop: -10,
+                            width: 20,
+                            height: 20,
+                            borderRadius: 10,
+                            borderWidth: 2,
+                            borderColor: isPointSelected(point.id) ? professionColor : '#9CA3AF', // 选中时蓝色，未选中灰色
+                            backgroundColor: isPointSelected(point.id) ? professionColor : '#FFFFFF', // 选中时蓝色填充
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            zIndex: 9999, // 提高层级
+                            shadowColor: '#000',
+                            shadowOffset: { width: 0, height: 2 },
+                            shadowOpacity: isPointSelected(point.id) ? 0.8 : 0.3, // 选中时阴影更深
+                            shadowRadius: 4,
+                            elevation: isPointSelected(point.id) ? 5 : 3,
+                          }}
+                          onPress={(e) => {
+                            e.stopPropagation(); // 阻止事件冒泡
+                            console.log('=== 勾选框被点击 ===');
+                            console.log('知识点 ID:', point.id);
+                            console.log('当前是否已选中:', isPointSelected(point.id));
+                            togglePointSelection(point.id);
+                            console.log('=====================');
+                          }}
+                          activeOpacity={0.7}
+                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} // 扩大点击区域
+                        >
+                          {isPointSelected(point.id) && (
+                            <MaterialCommunityIcons name="check" size={12} color="#FFFFFF" />
+                          )}
+                        </TouchableOpacity>
+                      )}
+                    </Animated.View>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             ) : (
               <View style={styles.emptyContainer}>
-                <View style={[
-                  styles.emptyIconContainer,
-                  { 
-                    backgroundColor: professionColor + '20', 
-                    borderRadius: 32,
-                    padding: 24,
-                  }
-                ]}>
-                  <MaterialCommunityIcons 
-                    name="book-open-variant" 
-                    size={80} 
-                    color={professionColor + '80'} 
-                  />
-                </View>
-                <Text style={[
-                  styles.emptyText,
-                  { fontWeight: '700', fontSize: 20, color: '#1F2937' }
-                ]}>
-                  {searchQuery ? '未找到匹配的知识点' : '暂无知识点'}
+                <MaterialCommunityIcons name="folder-open-outline" size={48} color="#D1D5DB" />
+                <Text style={styles.emptyText}>
+                  {searchKeyword ? '未找到匹配的知识点' : '暂无知识点'}
                 </Text>
-                <Text style={[
-                  styles.emptySubtext,
-                  { color: '#6B7280', textAlign: 'center', lineHeight: 20 }
-                ]}>
-                  {searchQuery 
-                    ? '尝试使用不同的关键词搜索，或者创建新的知识点' 
-                    : '开始创建第一个知识点，整理你的专业资料'}
+                <Text style={styles.emptySubtext}>
+                  {searchKeyword
+                    ? '尝试使用不同的关键词搜索'
+                    : '点击上方添加按钮创建知识点'}
                 </Text>
-                {isUserSection && (
-                  <TouchableOpacity
-                    style={[styles.emptyButton, { backgroundColor: professionColor }]}
-                    onPress={() => {
-                      // 模拟添加知识点
-                      const newKnowledgePoint = {
-                        id: Date.now(),
-                        name: '新知识点',
-                        description: '请编辑知识点描述',
-                        fileCount: 0,
-                        icon: 'star',
-                        department: department,
-                        createdAt: today,
-                        updatedAt: today,
-                        files: []
-                      };
-                      setKnowledgePoints(prevPoints => [...prevPoints, newKnowledgePoint]);
-                      Alert.alert('添加成功', '知识点已添加，请编辑详细信息');
-                    }}
-                    activeOpacity={0.7}
-                  >
-                    <MaterialCommunityIcons name="plus" size={16} color="#FFFFFF" />
-                    <Text style={styles.emptyButtonText}>立即创建</Text>
-                  </TouchableOpacity>
-                )}
               </View>
             )}
-          </ScrollView>
+          </View>
         </Animated.View>
 
         {/* 最近活动 */}
@@ -1836,11 +2059,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
+    borderRadius: 16,
     paddingHorizontal: 16,
     marginBottom: 16,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
+    borderWidth: 1.5,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
@@ -1848,7 +2070,7 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   searchIcon: {
-    marginRight: 10,
+    marginRight: 12,
   },
   searchPlaceholder: {
     flex: 1,
@@ -1858,6 +2080,27 @@ const styles = StyleSheet.create({
   searchButton: {
     padding: 8,
     borderRadius: 8,
+  },
+  // 可展开搜索样式
+  searchToggleButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  searchExpandContainer: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingHorizontal: 14,
+    height: 44,
   },
   // 权限标识
   permissionSection: {
@@ -1872,6 +2115,105 @@ const styles = StyleSheet.create({
   permissionText: {
     fontSize: 12,
     fontWeight: '500',
+  },
+
+  // 知识点网格
+  knowledgeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  // 知识篮子容器
+  knowledgeBasketContainer: {
+    backgroundColor: '#E5E7EB',
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 5,
+  },
+  // 知识点列表
+  knowledgeList: {
+    flexDirection: 'column',
+    maxHeight: 400,
+  },
+  // 知识点列表内容
+  knowledgeListContent: {
+    paddingBottom: 16,
+  },
+  // 知识点卡片
+  knowledgeCard: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    marginBottom: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  // 最后一个卡片
+  knowledgeCardLast: {
+    borderBottomWidth: 1,
+  },
+  // 标签
+  knowledgeTag: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#3B82F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  // 标签文本
+  knowledgeTagText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  // 知识点内容
+  knowledgeContent: {
+    flex: 1,
+  },
+  knowledgeName: {
+    fontSize: 16,
+    fontWeight: '500',
+    color: '#1F2937',
+    lineHeight: 24,
+  },
+  knowledgeMeta: {
+    fontSize: 12,
+    color: '#6B7280',
+  },
+  checkbox: {
+    position: 'absolute',
+    top: '50%',
+    right: 16,
+    marginTop: -12, // 向上偏移一半高度，实现垂直居中
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: '#9CA3AF', // 灰色边框
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 3,
+    zIndex: 100,
   },
 
 
@@ -1910,33 +2252,44 @@ const styles = StyleSheet.create({
   },
   actionButtons: {
     flexDirection: 'row',
-    gap: 12,
-    marginBottom: 24,
+    gap: 10,
+    marginBottom: 20,
+    flexWrap: 'wrap',
+  },
+
+  searchContainer: {
+    flex: 1,
+    minWidth: 200,
   },
   actionButton: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 12,
-    borderRadius: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    borderRadius: 14,
     gap: 6,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 4,
-    minHeight: 56,
-  },
-  secondaryActionButton: {
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 3,
+    minHeight: 52,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#E5E7EB',
   },
+  actionButtonActive: {
+    backgroundColor: '#3B82F6',
+    borderColor: '#3B82F6',
+  },
   actionButtonText: {
     fontSize: 14,
     fontWeight: '600',
+    color: '#6B7280',
+  },
+  actionButtonTextActive: {
     color: '#FFFFFF',
   },
   filesSection: {
@@ -1951,7 +2304,9 @@ const styles = StyleSheet.create({
   sectionHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    justifyContent: 'flex-end',
+    gap: 12,
+    padding: 8,
   },
   sortButton: {
     flexDirection: 'row',
@@ -1967,12 +2322,29 @@ const styles = StyleSheet.create({
     color: '#6B7280',
     fontWeight: '500',
   },
+  clearSearchButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginRight: 12,
+  },
+  clearSearchText: {
+    fontSize: 14,
+    fontWeight: '500',
+  },
   // 批量操作
   selectAllButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     padding: 8,
+  },
+  //圆形全选框样式
+  circularSelectAll: {
+    padding: 4,
   },
   selectAllText: {
     fontSize: 14,
@@ -1996,14 +2368,64 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '500',
   },
+  //圆删除按钮样式
+  circularDeleteButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#EF4444',
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#EF4444',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 6,
+  },
   checkbox: {
     padding: 4,
   },
+  //圆形勾选框样式 - 参考文件详情页设计
+  circularCheckbox: {
+    padding: 4,
+  },
   sectionTitle: {
-    fontSize: 22,
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#374151', // 深灰色，更专业
+    letterSpacing: -0.5,
+  },
+  // 知识篮子标题
+  basketHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  basketTitleContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  basketTitleDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#3B82F6',
+    marginRight: 8,
+  },
+  basketTitle: {
+    fontSize: 20,
     fontWeight: '700',
     color: '#1F2937',
-    letterSpacing: -0.5,
+  },
+  basketDropdown: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  basketDropdownText: {
+    fontSize: 14,
+    color: '#6B7280',
   },
   sectionSubtitle: {
     fontSize: 14,
@@ -2021,34 +2443,31 @@ const styles = StyleSheet.create({
     marginRight: 4,
   },
   knowledgeGrid: {
-    marginBottom: 24,
-    height: 400,
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
-    borderRadius: 16,
-    overflow: 'hidden',
-    backgroundColor: '#FFFFFF',
+    flex: 1,
+    marginTop: 16,
   },
   knowledgeGridContent: {
-    padding: 20,
-    paddingBottom: 24,
+    paddingBottom: 100,
+    gap: 16,
+    flexDirection: 'column',
   },
   knowledgeCard: {
     width: '100%',
-    backgroundColor: '#F9FAFB',
-    padding: 16,
-    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    padding: 20,
+    borderRadius: 20,
     marginBottom: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 3,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    elevation: 5,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
+    borderColor: '#F3F4F6',
+    transition: 'all 0.2s ease-in-out',
   },
   knowledgeCardContent: {
     flex: 1,
@@ -2057,11 +2476,32 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   knowledgeName: {
-    fontSize: 16,
-    fontWeight: '600',
+    fontSize: 18,
+    fontWeight: '700',
     color: '#111827',
     letterSpacing: -0.1,
-    lineHeight: 24,
+    lineHeight: 26,
+    marginBottom: 4,
+  },
+  knowledgeDescription: {
+    fontSize: 14,
+    color: '#6B7280',
+    lineHeight: 20,
+    marginBottom: 8,
+  },
+  knowledgeMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+  },
+  metaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  metaText: {
+    fontSize: 12,
+    color: '#9CA3AF',
   },
   knowledgeHeader: {
     flexDirection: 'row',
@@ -2084,10 +2524,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  favoriteButton: {
-    padding: 8,
-    borderRadius: 8,
   },
   manageButton: {
     padding: 8,
@@ -2116,6 +2552,62 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#9CA3AF',
     textAlign: 'center',
+  },
+  // 容器右上角删除按钮
+  containerDeleteButton: {
+    width: 40, // 稍小一些的尺寸
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#EF4444', // 红色
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#EF4444',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.4,
+    shadowRadius: 6,
+    elevation: 6,
+    zIndex: 1000,
+  },
+  // 删除悬浮按钮（保留，但不再使用）
+  deleteFloatingButton: {
+    position: 'absolute',
+    right: 20,
+    bottom: 100,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#EF4444', // 红色
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#EF4444',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 8,
+    elevation: 8,
+    zIndex: 1000,
+  },
+  // 数量徽章
+  deleteBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -5,
+    minWidth: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#DC2626', // 深红色
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  deleteBadgeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   emptyButton: {
     flexDirection: 'row',
@@ -2443,6 +2935,70 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '500',
     color: '#4B5563',
+  },
+  // 搜索栏样式
+  searchContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  searchIcon: {
+    marginRight: 10,
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 12,
+    fontSize: 16,
+    color: '#1F2937',
+  },
+  searchButton: {
+    padding: 10,
+    borderRadius: 8,
+    marginLeft: 8,
+  },
+  clearButton: {
+    padding: 8,
+    marginLeft: 8,
+  },
+  searchInputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    fontSize: 16,
+    color: '#1F2937',
+  },
+  searchIcon: {
+    marginRight: 8,
+    color: '#9CA3AF',
+  },
+  clearSearchButton: {
+    padding: 6,
+    marginLeft: 8,
+  },
+  searchSubmitButton: {
+    padding: 10,
+    borderRadius: 8,
+    marginLeft: 8,
   },
 });
 

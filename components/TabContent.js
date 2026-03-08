@@ -1,17 +1,33 @@
-import React, { memo, useState, useEffect, useRef } from 'react';
-import { StyleSheet, View, Text, ScrollView, TextInput, TouchableOpacity, Alert, Image, Animated, Dimensions } from 'react-native';
+import React, { memo, useState, useEffect, useRef, useCallback } from 'react';
+import { StyleSheet, View, Text, ScrollView, TextInput, TouchableOpacity, Alert, Image, Animated, Dimensions, ActivityIndicator, FlatList, Modal } from 'react-native';
 import ProfessionCard from './ProfessionCard';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import FilePreview from './FilePreview';
+import CommentSection from './CommentSection';
 
 // 导入专业分类数据
-import { professions } from '../data/mockData';
+import { professions as defaultProfessions } from '../data/mockData';
 
-const TabContent = ({ 
-  selectedTab, 
-  searchText, 
-  setSearchText, 
-  onProfessionPress
+// 导入API服务
+import { KnowledgePointAPI, FileAPI, DepartmentAPI } from '../services/api';
+
+const TabContent = ({
+  selectedTab,
+  searchText,
+  setSearchText,
+  onProfessionPress,
+  userInfo = { department: '生产技术', section: '采煤管理室' }
 }) => {
+  // 社区数据状态
+  const [communityData, setCommunityData] = useState({
+    professions: defaultProfessions,
+    recentFiles: [],
+    stats: { professionCount: 0, fileCount: 0, userCount: 0 }
+  });
+  const [loading, setLoading] = useState(false);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [showCommentModal, setShowCommentModal] = useState(false);
+  const [commentTarget, setCommentTarget] = useState(null);
   // 模拟我的文件数据
   const [myFiles, setMyFiles] = useState([
     { id: 1, name: '个人简历.docx', type: 'document', size: '2.5MB', date: '2023-12-20' },
@@ -42,6 +58,70 @@ const TabContent = ({
   const communityTranslateY = useRef(new Animated.Value(0)).current;
   const searchScale = useRef(new Animated.Value(1)).current;
   const professionScale = useRef(new Animated.Value(1)).current;
+
+  // 搜索框 focus 状态
+  const [searchFocused, setSearchFocused] = useState(false);
+
+  // 加载社区数据
+  const loadCommunityData = useCallback(async () => {
+    setLoading(true);
+    try {
+      // 并行获取专业分类和文件数据
+      const [professionsData, filesData] = await Promise.allSettled([
+        DepartmentAPI.getProfessions(),
+        KnowledgePointAPI.getKnowledgePoints({ limit: 10 })
+      ]);
+
+      // 处理专业分类数据
+      let professions = defaultProfessions; // 默认使用模拟数据
+      
+      if (professionsData.status === 'fulfilled' && professionsData.value) {
+        const apiProfessions = professionsData.value.professions || professionsData.value;
+        // 确保是数组
+        if (Array.isArray(apiProfessions) && apiProfessions.length > 0) {
+          professions = apiProfessions;
+          console.log('成功从 API 加载专业分类:', professions.length);
+        }
+      }
+
+      // 处理文件数据
+      const recentFiles = filesData.status === 'fulfilled'
+        ? (filesData.value.knowledgePoints || []).slice(0, 5)
+        : [];
+
+      // 计算统计数据
+      const fileCount = filesData.status === 'fulfilled'
+        ? (filesData.value.pagination?.total || recentFiles.length * 10)
+        : 128;
+
+      setCommunityData({
+        professions,
+        recentFiles,
+        stats: {
+          professionCount: professions.length,
+          fileCount,
+          userCount: 42
+        }
+      });
+    } catch (error) {
+      console.error('加载社区数据失败:', error);
+      // 使用默认数据
+      setCommunityData({
+        professions: defaultProfessions,
+        recentFiles: [],
+        stats: { professionCount: defaultProfessions.length, fileCount: 128, userCount: 42 }
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // 当选中社区标签时加载数据
+  useEffect(() => {
+    if (selectedTab === 'community') {
+      loadCommunityData();
+    }
+  }, [selectedTab, loadCommunityData]);
   
 
 
@@ -121,7 +201,7 @@ const TabContent = ({
 
   // 渲染社区标签内容
   const renderCommunityContent = () => (
-    <Animated.View 
+    <Animated.View
       style={[
         styles.communityContainer,
         {
@@ -131,49 +211,95 @@ const TabContent = ({
       ]}
     >
       {/* 搜索栏 - 优化设计 */}
-      <Animated.View 
+      <Animated.View
         style={[
           styles.searchContainer,
           {
-            transform: [{ scale: searchScale }]
+            transform: [{ scale: searchScale }],
+            borderColor: searchFocused ? '#3B82F6' : '#E5E7EB',
+            backgroundColor: searchFocused ? '#FFFFFF' : '#FFFFFF',
           }
         ]}
       >
-        <MaterialCommunityIcons name="magnify" size={20} color="#9CA3AF" style={styles.searchIcon} />
+        <MaterialCommunityIcons
+          name="magnify"
+          size={22}
+          color={searchFocused ? '#3B82F6' : '#9CA3AF'}
+          style={styles.searchIcon}
+        />
         <TextInput
-          style={styles.searchBar}
-          placeholder="搜索文件"
+          style={[styles.searchBar, { color: '#111827' }]}
+          placeholder="搜索专业、文件..."
           placeholderTextColor="#9CA3AF"
           value={searchText}
           onChangeText={setSearchText}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setSearchFocused(false)}
           clearButtonMode="while-editing"
         />
-        <TouchableOpacity style={styles.searchButton} activeOpacity={0.7}>
-          <MaterialCommunityIcons name="filter-variant" size={20} color="#6B7280" />
+        <TouchableOpacity
+          style={[styles.searchButton, searchFocused && styles.searchButtonFocused]}
+          activeOpacity={0.7}
+        >
+          <MaterialCommunityIcons name="filter-variant" size={20} color={searchFocused ? '#3B82F6' : '#6B7280'} />
         </TouchableOpacity>
       </Animated.View>
-      
-      {/* 统计卡片 */}
+
+      {/* 加载状态 - 优化设计 */}
+      {loading && (
+        <View style={styles.loadingContainer}>
+          <View style={styles.skeletonContainer}>
+            <View style={styles.skeletonCard}>
+              <View style={styles.skeletonRow}>
+                <View style={[styles.skeletonBox, { width: 60, height: 60, borderRadius: 14 }]} />
+                <View style={styles.skeletonTextContainer}>
+                  <View style={[styles.skeletonText, { width: '60%' }]} />
+                  <View style={[styles.skeletonText, { width: '40%', marginTop: 8 }]} />
+                </View>
+              </View>
+            </View>
+            <View style={styles.skeletonCard}>
+              <View style={styles.skeletonRow}>
+                <View style={[styles.skeletonBox, { width: 60, height: 60, borderRadius: 14 }]} />
+                <View style={styles.skeletonTextContainer}>
+                  <View style={[styles.skeletonText, { width: '50%' }]} />
+                  <View style={[styles.skeletonText, { width: '35%', marginTop: 8 }]} />
+                </View>
+              </View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* 统计卡片 - 优化设计 */}
       <View style={styles.statsCard}>
-        <View style={styles.statItem}>
-          <MaterialCommunityIcons name="folder-multiple-outline" size={24} color="#3B82F6" />
-          <Text style={styles.statValue}>{professions.length}</Text>
-          <Text style={styles.statLabel}>专业分类</Text>
-        </View>
-        <View style={styles.statDivider} />
-        <View style={styles.statItem}>
-          <MaterialCommunityIcons name="file-document-outline" size={24} color="#3B82F6" />
-          <Text style={styles.statValue}>128</Text>
-          <Text style={styles.statLabel}>共享文件</Text>
-        </View>
-        <View style={styles.statDivider} />
-        <View style={styles.statItem}>
-          <MaterialCommunityIcons name="account-group-outline" size={24} color="#3B82F6" />
-          <Text style={styles.statValue}>42</Text>
-          <Text style={styles.statLabel}>活跃用户</Text>
+        <View style={styles.statsCardInner}>
+          <View style={styles.statItem}>
+            <View style={styles.statIconWrapper}>
+              <MaterialCommunityIcons name="folder-multiple-outline" size={22} color="#3B82F6" />
+            </View>
+            <Text style={styles.statValue}>{communityData.stats.professionCount}</Text>
+            <Text style={styles.statLabel}>专业分类</Text>
+          </View>
+          <View style={styles.statDivider} />
+          <View style={styles.statItem}>
+            <View style={styles.statIconWrapper}>
+              <MaterialCommunityIcons name="file-document-outline" size={22} color="#10B981" />
+            </View>
+            <Text style={styles.statValue}>{communityData.stats.fileCount}</Text>
+            <Text style={styles.statLabel}>共享文件</Text>
+          </View>
+          <View style={styles.statDivider} />
+          <View style={styles.statItem}>
+            <View style={styles.statIconWrapper}>
+              <MaterialCommunityIcons name="account-group-outline" size={22} color="#8B5CF6" />
+            </View>
+            <Text style={styles.statValue}>{communityData.stats.userCount}</Text>
+            <Text style={styles.statLabel}>活跃用户</Text>
+          </View>
         </View>
       </View>
-      
+
       {/* 专业分类 */}
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>专业分类</Text>
@@ -182,7 +308,7 @@ const TabContent = ({
           <MaterialCommunityIcons name="chevron-right" size={16} color="#3B82F6" />
         </TouchableOpacity>
       </View>
-      <Animated.View 
+      <Animated.View
         style={[
           styles.professionGrid,
           {
@@ -190,15 +316,15 @@ const TabContent = ({
           }
         ]}
       >
-        {professions.map((profession) => (
-          <ProfessionCard 
-            key={profession.id} 
-            profession={profession} 
-            onPress={() => onProfessionPress(profession)} 
+        {Array.isArray(communityData.professions) && communityData.professions.map((profession, index) => (
+          <ProfessionCard
+            key={profession.id || index}
+            profession={profession}
+            onPress={() => onProfessionPress(profession)}
           />
         ))}
       </Animated.View>
-      
+
       {/* 最近更新 */}
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>最近更新</Text>
@@ -208,34 +334,125 @@ const TabContent = ({
         </TouchableOpacity>
       </View>
       <View style={styles.recentUpdates}>
-        <View style={styles.updateItem}>
-          <View style={[styles.updateIcon, { backgroundColor: '#EFF6FF' }]}>
-            <MaterialCommunityIcons name="file-document" size={24} color="#3B82F6" />
-          </View>
-          <View style={styles.updateInfo}>
-            <Text style={styles.updateTitle}>2026年度财务预算</Text>
-            <Text style={styles.updateMeta}>财务部 · 2小时前</Text>
-          </View>
-          <TouchableOpacity style={styles.updateAction}>
-            <MaterialCommunityIcons name="download-outline" size={20} color="#6B7280" />
-          </TouchableOpacity>
-        </View>
-        <View style={styles.updateItem}>
-          <View style={[styles.updateIcon, { backgroundColor: '#FEF3C7' }]}>
-            <MaterialCommunityIcons name="chart-line" size={24} color="#F59E0B" />
-          </View>
-          <View style={styles.updateInfo}>
-            <Text style={styles.updateTitle}>Q1销售业绩分析</Text>
-            <Text style={styles.updateMeta}>销售部 · 5小时前</Text>
-          </View>
-          <TouchableOpacity style={styles.updateAction}>
-            <MaterialCommunityIcons name="download-outline" size={20} color="#6B7280" />
-          </TouchableOpacity>
-        </View>
+        {communityData.recentFiles.length > 0 ? (
+          communityData.recentFiles.map((file, index) => (
+            <TouchableOpacity
+              key={file._id || file.id}
+              style={[styles.updateItem, index !== communityData.recentFiles.length - 1 && styles.updateItemBorder]}
+              onPress={() => {
+                setSelectedFile(file);
+              }}
+              activeOpacity={0.7}
+            >
+              <View style={[styles.updateIcon, { backgroundColor: '#EFF6FF' }]}>
+                <MaterialCommunityIcons name="file-document" size={22} color="#3B82F6" />
+              </View>
+              <View style={styles.updateInfo}>
+                <Text style={styles.updateTitle} numberOfLines={1}>{file.name}</Text>
+                <Text style={styles.updateMeta} numberOfLines={1}>
+                  {file.department?.name || file.department} · {formatTimeAgo(file.updatedAt)}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.updateAction}
+                onPress={() => {
+                  setSelectedFile(file);
+                }}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+            </TouchableOpacity>
+          ))
+        ) : (
+          <>
+            <View style={[styles.updateItem, styles.updateItemBorder]}>
+              <View style={[styles.updateIcon, { backgroundColor: '#EFF6FF' }]}>
+                <MaterialCommunityIcons name="file-document" size={22} color="#3B82F6" />
+              </View>
+              <View style={styles.updateInfo}>
+                <Text style={styles.updateTitle} numberOfLines={1}>2026年度财务预算</Text>
+                <Text style={styles.updateMeta} numberOfLines={1}>财务部 · 2小时前</Text>
+              </View>
+              <TouchableOpacity style={styles.updateAction} activeOpacity={0.7}>
+                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+            </View>
+            <View style={[styles.updateItem, styles.updateItemBorder]}>
+              <View style={[styles.updateIcon, { backgroundColor: '#FEF3C7' }]}>
+                <MaterialCommunityIcons name="chart-line" size={22} color="#F59E0B" />
+              </View>
+              <View style={styles.updateInfo}>
+                <Text style={styles.updateTitle} numberOfLines={1}>Q1销售业绩分析</Text>
+                <Text style={styles.updateMeta} numberOfLines={1}>销售部 · 5小时前</Text>
+              </View>
+              <TouchableOpacity style={styles.updateAction} activeOpacity={0.7}>
+                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+            </View>
+            <View style={styles.updateItem}>
+              <View style={[styles.updateIcon, { backgroundColor: '#DCFCE7' }]}>
+                <MaterialCommunityIcons name="calendar-check" size={22} color="#10B981" />
+              </View>
+              <View style={styles.updateInfo}>
+                <Text style={styles.updateTitle} numberOfLines={1}>安全生产例会纪要</Text>
+                <Text style={styles.updateMeta} numberOfLines={1}>安监部 · 1天前</Text>
+              </View>
+              <TouchableOpacity style={styles.updateAction} activeOpacity={0.7}>
+                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+              </TouchableOpacity>
+            </View>
+          </>
+        )}
       </View>
+
+      {/* 文件预览弹窗 */}
+      {selectedFile && (
+        <FilePreview
+          visible={!!selectedFile}
+          file={selectedFile}
+          onClose={() => setSelectedFile(null)}
+          onCommentPress={(file) => {
+            setCommentTarget(file);
+            setShowCommentModal(true);
+          }}
+          professionColor="#3B82F6"
+        />
+      )}
+
+      {/* 评论弹窗 */}
+      <Modal
+        visible={showCommentModal}
+        animationType="slide"
+        onRequestClose={() => setShowCommentModal(false)}
+      >
+        <CommentSection
+          knowledgePointId={commentTarget?._id || commentTarget?.id}
+          fileId={commentTarget?._id || commentTarget?.id}
+          onClose={() => setShowCommentModal(false)}
+          professionColor="#3B82F6"
+        />
+      </Modal>
 
     </Animated.View>
   );
+
+  // 格式化时间显示
+  const formatTimeAgo = (dateString) => {
+    if (!dateString) return '未知';
+    const date = new Date(dateString);
+    const now = new Date();
+    const diff = now - date;
+    const minutes = Math.floor(diff / 60000);
+    const hours = Math.floor(diff / 3600000);
+    const days = Math.floor(diff / 86400000);
+
+    if (minutes < 1) return '刚刚';
+    if (minutes < 60) return `${minutes}分钟前`;
+    if (hours < 24) return `${hours}小时前`;
+    if (days < 7) return `${days}天前`;
+    return date.toLocaleDateString('zh-CN');
+  };
 
   // 渲染代理标签内容
   const renderAgentContent = () => (
@@ -543,7 +760,7 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   searchIcon: {
-    marginRight: 10,
+    marginRight: 12,
   },
   searchBar: {
     flex: 1,
@@ -552,8 +769,53 @@ const styles = StyleSheet.create({
     color: '#111827',
   },
   searchButton: {
-    padding: 8,
-    borderRadius: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: 'transparent',
+  },
+  searchButtonFocused: {
+    backgroundColor: '#EFF6FF',
+  },
+  // 加载状态样式
+  loadingContainer: {
+    padding: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadingText: {
+    marginTop: 10,
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  skeletonContainer: {
+    width: '100%',
+  },
+  skeletonCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  skeletonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  skeletonBox: {
+    backgroundColor: '#E5E7EB',
+  },
+  skeletonTextContainer: {
+    flex: 1,
+    marginLeft: 14,
+  },
+  skeletonText: {
+    height: 14,
+    backgroundColor: '#E5E7EB',
+    borderRadius: 4,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -586,16 +848,29 @@ const styles = StyleSheet.create({
   },
   // 统计卡片
   statsCard: {
-    flexDirection: 'row',
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
-    padding: 24,
+    padding: 20,
     marginBottom: 24,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
     elevation: 4,
+  },
+  statsCardInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  statIconWrapper: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
   },
   statItem: {
     flex: 1,
@@ -621,27 +896,31 @@ const styles = StyleSheet.create({
   recentUpdates: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
-    padding: 20,
+    padding: 16,
+    marginBottom: 24,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
     elevation: 4,
   },
   updateItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 16,
+    paddingVertical: 14,
+    borderRadius: 12,
+  },
+  updateItemBorder: {
     borderBottomWidth: 1,
     borderBottomColor: '#F3F4F6',
   },
   updateIcon: {
-    width: 56,
-    height: 56,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: 16,
+    marginRight: 14,
   },
   updateInfo: {
     flex: 1,

@@ -193,11 +193,14 @@ export default function App() {
   
   // 处理专业点击
   const handleProfessionPress = useCallback((profession) => {
+    console.log('=== 点击了专业 ===');
+    console.log('专业信息:', profession);
     setUiState(prev => ({
       ...prev,
       showDepartmentPage: true,
       selectedProfession: profession
     }));
+    console.log('已设置 showDepartmentPage 为 true');
   }, []);
 
   // 返回社区页面
@@ -269,11 +272,13 @@ export default function App() {
   }, []);
   
   // 处理知识点点击事件，导航到知识点详情页面
-  const handleKnowledgePointPress = useCallback((knowledgePoint) => {
+  const handleKnowledgePointPress = useCallback((knowledgePoint, onUpdateKnowledgePoint, sectionInfo = null) => {
     setUiState(prev => ({
       ...prev,
       showKnowledgePointDetail: true,
-      selectedKnowledgePoint: knowledgePoint
+      selectedKnowledgePoint: knowledgePoint,
+      onUpdateKnowledgePoint: onUpdateKnowledgePoint,
+      knowledgePointSectionInfo: sectionInfo
     }));
   }, []);
   
@@ -668,7 +673,8 @@ export default function App() {
                 <KnowledgePointDetailPage 
                   knowledgePoint={selectedKnowledgePoint}
                   onBack={handleBackFromKnowledgePoint}
-                  userSection={userSection}
+                  userSection={uiState.knowledgePointSectionInfo || { department: userSection, profession: selectedProfession || userSection }}
+                  onUpdateKnowledgePoint={uiState.onUpdateKnowledgePoint}
                 />
               ) : showSectionRoomPage ? (
                 <SectionRoomPage 
@@ -678,6 +684,9 @@ export default function App() {
                   userDepartment={userDepartment}
                   userSection={userSection}
                   onKnowledgePointPress={handleKnowledgePointPress}
+                  onUpdateKnowledgePoint={(updatedKnowledgePoint) => {
+                    console.log('收到知识点更新:', updatedKnowledgePoint);
+                  }}
                 />
               ) : showDepartmentPage ? (
                 <DepartmentPage 
