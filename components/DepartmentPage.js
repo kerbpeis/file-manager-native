@@ -11,6 +11,7 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
   const professionCardTranslateY = useRef(new Animated.Value(20)).current;
   const departmentsOpacity = useRef(new Animated.Value(0)).current;
   const departmentsTranslateY = useRef(new Animated.Value(20)).current;
+
   
   // 搜索功能
   const [searchText, setSearchText] = useState('');
@@ -38,14 +39,14 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
   // 获取专业对应的颜色
   const getColorForProfession = (name) => {
     const colorMap = {
-      '生产技术': '#3B82F6',
+      '生产技术': '#3498DB',
       '应急指挥': '#EF4444',
-      '机电设备': '#10B981',
+      '机电设备': '#2ECC71',
       '一通三防': '#F59E0B',
       '地测防治水': '#8B5CF6',
       '安全监管': '#EC4899'
     };
-    return colorMap[name] || '#3B82F6';
+    return colorMap[name] || '#3498DB';
   };
   
   // 启动动画
@@ -101,7 +102,10 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
   return (
     <View style={styles.container}>
       {/* 科室列表 */}
-      <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView 
+        style={styles.content} 
+        showsVerticalScrollIndicator={false}
+      >
         {/* 返回按钮 */}
         <TouchableOpacity 
           style={styles.backButton} 
@@ -201,7 +205,7 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: '#F5F7FA',
   },
   backButton: {
     padding: 12,
@@ -213,7 +217,7 @@ const styles = StyleSheet.create({
   professionTitle: {
     fontSize: 28,
     fontWeight: '700',
-    color: '#111827',
+    color: '#2C3E50',
     marginBottom: 20,
     letterSpacing: -0.5,
   },
@@ -222,6 +226,7 @@ const styles = StyleSheet.create({
     padding: 16,
     paddingTop: Platform.OS === 'ios' ? 56 : 48,
     paddingBottom: 80,
+    backgroundColor: '#F5F7FA',
   },
   // 搜索框
   searchContainer: {
@@ -232,7 +237,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     marginBottom: 20,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
+    borderColor: '#E1E8ED',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
@@ -324,6 +329,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: '#E1E8ED',
   },
   departmentCardContent: {
     flex: 1,
@@ -339,7 +346,7 @@ const styles = StyleSheet.create({
   departmentName: {
     fontSize: 16,
     fontWeight: '600',
-    color: '#1F2937',
+    color: '#2C3E50',
     marginBottom: 8,
     lineHeight: 20,
   },

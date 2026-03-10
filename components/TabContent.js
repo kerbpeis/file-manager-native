@@ -24,6 +24,18 @@ const TabContent = ({
     recentFiles: [],
     stats: { professionCount: 0, fileCount: 0, userCount: 0 }
   });
+  
+  // 设计系统颜色 - 适合男性用户的专业配色
+  const colors = {
+    primary: '#3B82F6', // 深蓝色 - 专业、稳重
+    secondary: '#10B981', // 深绿色 - 可靠、专业
+    cta: '#F59E0B', // 橙色 - 活力、醒目
+    background: '#F3F4F6', // 浅灰色 - 专业、干净
+    text: '#1F2937', // 深灰色 - 清晰、专业
+    lightText: '#6B7280',
+    border: '#E5E7EB',
+    card: '#FFFFFF'
+  };
   const [loading, setLoading] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [showCommentModal, setShowCommentModal] = useState(false);
@@ -216,21 +228,21 @@ const TabContent = ({
           styles.searchContainer,
           {
             transform: [{ scale: searchScale }],
-            borderColor: searchFocused ? '#3B82F6' : '#E5E7EB',
-            backgroundColor: searchFocused ? '#FFFFFF' : '#FFFFFF',
+            borderColor: searchFocused ? colors.cta : colors.border,
+            backgroundColor: colors.card,
           }
         ]}
       >
         <MaterialCommunityIcons
           name="magnify"
           size={22}
-          color={searchFocused ? '#3B82F6' : '#9CA3AF'}
+          color={searchFocused ? colors.cta : colors.lightText}
           style={styles.searchIcon}
         />
         <TextInput
-          style={[styles.searchBar, { color: '#111827' }]}
+          style={[styles.searchBar, { color: colors.text }]}
           placeholder="搜索专业、文件..."
-          placeholderTextColor="#9CA3AF"
+          placeholderTextColor={colors.lightText}
           value={searchText}
           onChangeText={setSearchText}
           onFocus={() => setSearchFocused(true)}
@@ -241,7 +253,7 @@ const TabContent = ({
           style={[styles.searchButton, searchFocused && styles.searchButtonFocused]}
           activeOpacity={0.7}
         >
-          <MaterialCommunityIcons name="filter-variant" size={20} color={searchFocused ? '#3B82F6' : '#6B7280'} />
+          <MaterialCommunityIcons name="filter-variant" size={20} color={searchFocused ? colors.cta : colors.lightText} />
         </TouchableOpacity>
       </Animated.View>
 
@@ -272,40 +284,40 @@ const TabContent = ({
       )}
 
       {/* 统计卡片 - 优化设计 */}
-      <View style={styles.statsCard}>
+      <View style={[styles.statsCard, { backgroundColor: colors.card }]}>
         <View style={styles.statsCardInner}>
           <View style={styles.statItem}>
-            <View style={styles.statIconWrapper}>
-              <MaterialCommunityIcons name="folder-multiple-outline" size={22} color="#3B82F6" />
+            <View style={[styles.statIconWrapper, { backgroundColor: '#FFF0F0' }]}>
+              <MaterialCommunityIcons name="folder-multiple-outline" size={22} color={colors.primary} />
             </View>
-            <Text style={styles.statValue}>{communityData.stats.professionCount}</Text>
-            <Text style={styles.statLabel}>专业分类</Text>
+            <Text style={[styles.statValue, { color: colors.text }]}>{communityData.stats.professionCount}</Text>
+            <Text style={[styles.statLabel, { color: colors.lightText }]}>专业分类</Text>
           </View>
-          <View style={styles.statDivider} />
+          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
           <View style={styles.statItem}>
-            <View style={styles.statIconWrapper}>
-              <MaterialCommunityIcons name="file-document-outline" size={22} color="#10B981" />
+            <View style={[styles.statIconWrapper, { backgroundColor: '#F0FFF4' }]}>
+              <MaterialCommunityIcons name="file-document-outline" size={22} color={colors.secondary} />
             </View>
-            <Text style={styles.statValue}>{communityData.stats.fileCount}</Text>
-            <Text style={styles.statLabel}>共享文件</Text>
+            <Text style={[styles.statValue, { color: colors.text }]}>{communityData.stats.fileCount}</Text>
+            <Text style={[styles.statLabel, { color: colors.lightText }]}>共享文件</Text>
           </View>
-          <View style={styles.statDivider} />
+          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
           <View style={styles.statItem}>
-            <View style={styles.statIconWrapper}>
-              <MaterialCommunityIcons name="account-group-outline" size={22} color="#8B5CF6" />
+            <View style={[styles.statIconWrapper, { backgroundColor: '#FFF8E1' }]}>
+              <MaterialCommunityIcons name="account-group-outline" size={22} color={colors.cta} />
             </View>
-            <Text style={styles.statValue}>{communityData.stats.userCount}</Text>
-            <Text style={styles.statLabel}>活跃用户</Text>
+            <Text style={[styles.statValue, { color: colors.text }]}>{communityData.stats.userCount}</Text>
+            <Text style={[styles.statLabel, { color: colors.lightText }]}>活跃用户</Text>
           </View>
         </View>
       </View>
 
       {/* 专业分类 */}
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>专业分类</Text>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>专业分类</Text>
         <TouchableOpacity style={styles.viewAllButton} activeOpacity={0.7}>
-          <Text style={styles.viewAllText}>查看全部</Text>
-          <MaterialCommunityIcons name="chevron-right" size={16} color="#3B82F6" />
+          <Text style={[styles.viewAllText, { color: colors.cta }]}>查看全部</Text>
+          <MaterialCommunityIcons name="chevron-right" size={16} color={colors.cta} />
         </TouchableOpacity>
       </View>
       <Animated.View
@@ -327,13 +339,13 @@ const TabContent = ({
 
       {/* 最近更新 */}
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>最近更新</Text>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>最近更新</Text>
         <TouchableOpacity style={styles.viewAllButton} activeOpacity={0.7}>
-          <Text style={styles.viewAllText}>查看全部</Text>
-          <MaterialCommunityIcons name="chevron-right" size={16} color="#3B82F6" />
+          <Text style={[styles.viewAllText, { color: colors.cta }]}>查看全部</Text>
+          <MaterialCommunityIcons name="chevron-right" size={16} color={colors.cta} />
         </TouchableOpacity>
       </View>
-      <View style={styles.recentUpdates}>
+      <View style={[styles.recentUpdates, { backgroundColor: colors.card }]}>
         {communityData.recentFiles.length > 0 ? (
           communityData.recentFiles.map((file, index) => (
             <TouchableOpacity
@@ -344,12 +356,12 @@ const TabContent = ({
               }}
               activeOpacity={0.7}
             >
-              <View style={[styles.updateIcon, { backgroundColor: '#EFF6FF' }]}>
-                <MaterialCommunityIcons name="file-document" size={22} color="#3B82F6" />
+              <View style={[styles.updateIcon, { backgroundColor: '#FFF0F0' }]}>
+                <MaterialCommunityIcons name="file-document" size={22} color={colors.primary} />
               </View>
               <View style={styles.updateInfo}>
-                <Text style={styles.updateTitle} numberOfLines={1}>{file.name}</Text>
-                <Text style={styles.updateMeta} numberOfLines={1}>
+                <Text style={[styles.updateTitle, { color: colors.text }]} numberOfLines={1}>{file.name}</Text>
+                <Text style={[styles.updateMeta, { color: colors.lightText }]} numberOfLines={1}>
                   {file.department?.name || file.department} · {formatTimeAgo(file.updatedAt)}
                 </Text>
               </View>
@@ -360,46 +372,46 @@ const TabContent = ({
                 }}
                 activeOpacity={0.7}
               >
-                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.lightText} />
               </TouchableOpacity>
             </TouchableOpacity>
           ))
         ) : (
           <>
             <View style={[styles.updateItem, styles.updateItemBorder]}>
-              <View style={[styles.updateIcon, { backgroundColor: '#EFF6FF' }]}>
-                <MaterialCommunityIcons name="file-document" size={22} color="#3B82F6" />
+              <View style={[styles.updateIcon, { backgroundColor: '#FFF0F0' }]}>
+                <MaterialCommunityIcons name="file-document" size={22} color={colors.primary} />
               </View>
               <View style={styles.updateInfo}>
-                <Text style={styles.updateTitle} numberOfLines={1}>2026年度财务预算</Text>
-                <Text style={styles.updateMeta} numberOfLines={1}>财务部 · 2小时前</Text>
+                <Text style={[styles.updateTitle, { color: colors.text }]} numberOfLines={1}>2026年度财务预算</Text>
+                <Text style={[styles.updateMeta, { color: colors.lightText }]} numberOfLines={1}>财务部 · 2小时前</Text>
               </View>
               <TouchableOpacity style={styles.updateAction} activeOpacity={0.7}>
-                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.lightText} />
               </TouchableOpacity>
             </View>
             <View style={[styles.updateItem, styles.updateItemBorder]}>
-              <View style={[styles.updateIcon, { backgroundColor: '#FEF3C7' }]}>
-                <MaterialCommunityIcons name="chart-line" size={22} color="#F59E0B" />
+              <View style={[styles.updateIcon, { backgroundColor: '#F0FFF4' }]}>
+                <MaterialCommunityIcons name="chart-line" size={22} color={colors.secondary} />
               </View>
               <View style={styles.updateInfo}>
-                <Text style={styles.updateTitle} numberOfLines={1}>Q1销售业绩分析</Text>
-                <Text style={styles.updateMeta} numberOfLines={1}>销售部 · 5小时前</Text>
+                <Text style={[styles.updateTitle, { color: colors.text }]} numberOfLines={1}>Q1销售业绩分析</Text>
+                <Text style={[styles.updateMeta, { color: colors.lightText }]} numberOfLines={1}>销售部 · 5小时前</Text>
               </View>
               <TouchableOpacity style={styles.updateAction} activeOpacity={0.7}>
-                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.lightText} />
               </TouchableOpacity>
             </View>
             <View style={styles.updateItem}>
-              <View style={[styles.updateIcon, { backgroundColor: '#DCFCE7' }]}>
-                <MaterialCommunityIcons name="calendar-check" size={22} color="#10B981" />
+              <View style={[styles.updateIcon, { backgroundColor: '#FFF8E1' }]}>
+                <MaterialCommunityIcons name="calendar-check" size={22} color={colors.cta} />
               </View>
               <View style={styles.updateInfo}>
-                <Text style={styles.updateTitle} numberOfLines={1}>安全生产例会纪要</Text>
-                <Text style={styles.updateMeta} numberOfLines={1}>安监部 · 1天前</Text>
+                <Text style={[styles.updateTitle, { color: colors.text }]} numberOfLines={1}>安全生产例会纪要</Text>
+                <Text style={[styles.updateMeta, { color: colors.lightText }]} numberOfLines={1}>安监部 · 1天前</Text>
               </View>
               <TouchableOpacity style={styles.updateAction} activeOpacity={0.7}>
-                <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.lightText} />
               </TouchableOpacity>
             </View>
           </>
@@ -715,17 +727,18 @@ const TabContent = ({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: '#F3F4F6',
     paddingBottom: 20,
   },
   communityContainer: {
     flex: 1,
     padding: 16,
     paddingBottom: 80,
+    backgroundColor: '#F3F4F6',
   },
   privateContainer: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: '#F3F4F6',
     paddingBottom: 40,
   },
   headerSection: {

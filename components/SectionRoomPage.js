@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Animated, Alert, Platform, TextInput } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { colors, typography, spacing, borderRadius, shadows } from '../constants/theme';
 import Mammoth from 'mammoth'; // Word 解析库
 import XLSX from 'xlsx'; // Excel 解析库
 import StorageManager from '../utils/StorageManager';
+import InfoGraphicView from './InfoGraphicView'; // ← 添加这行
 
 // 条件导入 AsyncStorage，只在非 web 平台使用
 let AsyncStorage;
@@ -28,6 +30,8 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   const activityOpacity = useRef(new Animated.Value(0)).current;
   const activityTranslateY = useRef(new Animated.Value(20)).current;
   const scaleAnim = useRef(new Animated.Value(1)).current;
+  
+
 
   // 搜索框 focus 状态
   const [searchFocused, setSearchFocused] = useState(false);
@@ -41,14 +45,11 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   // 排序状态
   const [sortBy, setSortBy] = useState('name'); // name, files, recent
   const [sortOrder, setSortOrder] = useState('asc'); // asc, desc
-  
   // 选中的工具按钮
-  const [selectedTool, setSelectedTool] = useState(null);
-  
+const [selectedTool, setSelectedTool] = useState(null);
 
-  
-  // 最近访问历史
-  const [recentlyViewed, setRecentlyViewed] = useState([]);
+// 可视化模式状态 ← 添加这行
+const [showVisualization, setShowVisualization] = useState(false);
   
   //批量选择状态
   const [selectedPoints, setSelectedPoints] = useState([]);
@@ -59,6 +60,22 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   
   // 单个知识点选择状态（用于重命名）
   const [selectedKnowledgePoint, setSelectedKnowledgePoint] = useState(null);
+  
+  // 标签编辑模态框状态
+  const [showTagModal, setShowTagModal] = useState(false);
+  const [tagInput, setTagInput] = useState('');
+  const [tags, setTags] = useState([]);
+  
+  // 标签筛选状态
+  const [showTagFilter, setShowTagFilter] = useState(false);
+  const [selectedTags, setSelectedTags] = useState([]);
+  const [allTags, setAllTags] = useState([]);
+  
+
+  
+  // 加载状态
+  const [isLoading, setIsLoading] = useState(false);
+  const loadingAnimation = useRef(new Animated.Value(0)).current;
   
   // 添加到最近访问
   const addToRecentlyViewed = (point) => {
@@ -106,10 +123,10 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   
   // 全选/取消全选
   const toggleSelectAll = () => {
-    if (selectedPoints.length === filteredKnowledgePoints.length) {
+    if (selectedPoints.length === knowledgePoints.length) {
       setSelectedPoints([]);
     } else {
-      setSelectedPoints(filteredKnowledgePoints.map(point => point.id));
+      setSelectedPoints(knowledgePoints.map(point => point.id));
     }
   };
   
@@ -425,14 +442,15 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
           newPoints = importedData.map((item, index) => ({
             id: Date.now() + index,
             name: item.name || item.title || item.名称 || `导入知识点${index + 1}`,
-            description: item.description || item.desc || '',
-            category: item.category || item.分类 || '默认分类', // 添加 category 字段
-            files: [],
-            department: item.department || department,
-            profession: item.profession || profession,
-            section: item.section || '',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+                    description: item.description || item.desc || '',
+                    category: item.category || item.分类 || '默认分类', // 添加 category 字段
+                    tags: item.tags || item.标签 || [], // 添加 tags 字段
+                    files: [],
+                    department: item.department || department,
+                    profession: item.profession || profession,
+                    section: item.section || '',
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
           }));
           console.log('全量导入模式，新知识点数量:', newPoints.length);
         } else {
@@ -444,6 +462,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
               name: item.name || item.title || item.名称 || `导入知识点${index + 1}`,
               description: item.description || item.desc || '',
               category: item.category || item.分类 || '默认分类', // 添加 category 字段
+              tags: item.tags || item.标签 || [], // 添加 tags 字段
               files: [],
               department: item.department || department,
               profession: item.profession || profession,
@@ -508,6 +527,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             name: folderName,
             description: `从文件夹 ${folderName} 导入的知识点`,
             category: '导入知识',
+            tags: ['导入', '文件夹'],
             fileCount: files.length,
             icon: files.length > 1 ? 'folder' : 'file-document',
             department: department,
@@ -604,9 +624,47 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     });
   };
   
+
+  
   // 检查知识点是否被选择导出
   const isExportKnowledgePointSelected = (pointId) => {
     return selectedExportKnowledgePoints.includes(pointId);
+  };
+  
+  // 标签相关函数
+  const addTag = () => {
+    if (tagInput.trim()) {
+      setTags(prev => [...prev, tagInput.trim()]);
+      setTagInput('');
+    }
+  };
+  
+  const removeTag = (tag) => {
+    setTags(prev => prev.filter(t => t !== tag));
+  };
+  
+  const saveTags = () => {
+    // 保存标签逻辑
+    setShowTagModal(false);
+  };
+  
+  const toggleTagSelection = (tag) => {
+    setSelectedTags(prev => {
+      if (prev.includes(tag)) {
+        return prev.filter(t => t !== tag);
+      } else {
+        return [...prev, tag];
+      }
+    });
+  };
+  
+  const clearTagFilter = () => {
+    setSelectedTags([]);
+  };
+  
+  const applyTagFilter = () => {
+    // 应用标签筛选逻辑
+    setShowTagFilter(false);
   };
   
   // 处理文件上传
@@ -821,6 +879,8 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             id: Date.now(),
             name: '导入的知识点',
             description: '从文件导入创建的知识点',
+            category: '导入知识',
+            tags: ['导入', '文件'],
             fileCount: files.length,
             icon: files.length > 1 ? 'folder' : 'file-document',
             department: department,
@@ -849,15 +909,22 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     else return (bytes / 1048576).toFixed(1) + 'MB';
   };
   
-  // 处理批量导出
-  const handleExport = () => {
-    // 这里将实现批量导出逻辑
-    Alert.alert('批量导出', '批量导出功能开发中');
-  };
-  
   // 生成当前日期
   const today = new Date().toISOString().split('T')[0];
   const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+  
+  // 处理批量导出
+  const handleExport = () => {
+    // 确保导出的数据包含标签字段
+    const exportData = selectedExportKnowledgePoints.map(id => {
+      const point = knowledgePoints.find(p => p.id === id);
+      return {
+        ...point,
+        tags: point.tags || []
+      };
+    });
+    Alert.alert('批量导出', `已准备导出 ${exportData.length} 个知识点，包含标签信息`);
+  };
   
   // 获取知识点状态
   const getPointStatus = (point) => {
@@ -909,6 +976,23 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
 
   // 从存储加载知识点数据
   const loadKnowledgePoints = React.useCallback(async () => {
+    // 开始加载动画
+    setIsLoading(true);
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(loadingAnimation, {
+          toValue: 1,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+        Animated.timing(loadingAnimation, {
+          toValue: 0,
+          duration: 1000,
+          useNativeDriver: true,
+        }),
+      ])
+    ).start();
+    
     try {
       let jsonValue;
       // 使用 department 的 name 属性作为存储键的一部分
@@ -944,27 +1028,31 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
       } else {
         // 初始默认数据
         const defaultPoints = [
-          { id: 1, name: '设备维护', description: '设备日常维护和故障处理', fileCount: 8, icon: 'wrench', department: department, category: '设备', createdAt: today, updatedAt: today, files: [
+          { id: 1, name: '设备维护', description: '设备日常维护和故障处理', fileCount: 8, icon: 'wrench', department: department, category: '设备', tags: ['维护', '故障'], createdAt: today, updatedAt: today, files: [
             { id: 1, name: '设备维护手册.pdf', type: 'pdf', size: '4.2MB', date: '2024-01-12' },
             { id: 2, name: '常见故障处理方法.docx', type: 'document', size: '2.8MB', date: '2024-01-10' },
             { id: 3, name: '定期维护计划.md', type: 'markdown', size: '0.8MB', date: '2024-01-08' }
           ]},
-          { id: 2, name: '工艺流程', description: '详细的生产工艺流程说明', fileCount: 3, icon: 'flow-chart', department: department, category: '工艺', createdAt: yesterday, updatedAt: today, files: [
+          { id: 2, name: '工艺流程', description: '详细的生产工艺流程说明', fileCount: 3, icon: 'flow-chart', department: department, category: '工艺', tags: ['流程', '工艺'], createdAt: yesterday, updatedAt: today, files: [
             { id: 1, name: '工艺流程说明.pdf', type: 'pdf', size: '3.5MB', date: '2024-01-15' },
             { id: 2, name: '工艺流程图表.docx', type: 'document', size: '2.2MB', date: '2024-01-12' },
             { id: 3, name: '流程优化建议.md', type: 'markdown', size: '0.9MB', date: '2024-01-10' }
           ]},
-          { id: 3, name: '质量标准', description: '产品质量检验标准和方法', fileCount: 6, icon: 'check-circle', department: department, category: '质量', createdAt: yesterday, updatedAt: yesterday, files: [] },
-          { id: 4, name: '应急处理', description: '突发事件的应急处理方案', fileCount: 4, icon: 'alert-circle', department: department, category: '应急', createdAt: today, updatedAt: today, files: [] },
-          { id: 5, name: '技术参数', description: '各类设备和工艺的技术参数', fileCount: 7, icon: 'cog', department: department, category: '设备', createdAt: yesterday, updatedAt: yesterday, files: [] },
+          { id: 3, name: '质量标准', description: '产品质量检验标准和方法', fileCount: 6, icon: 'check-circle', department: department, category: '质量', tags: ['质量', '标准'], createdAt: yesterday, updatedAt: yesterday, files: [] },
+          { id: 4, name: '应急处理', description: '突发事件的应急处理方案', fileCount: 4, icon: 'alert-circle', department: department, category: '应急', tags: ['应急', '安全'], createdAt: today, updatedAt: today, files: [] },
+          { id: 5, name: '技术参数', description: '各类设备和工艺的技术参数', fileCount: 7, icon: 'cog', department: department, category: '设备', tags: ['技术', '参数'], createdAt: yesterday, updatedAt: yesterday, files: [] },
         ];
         setKnowledgePoints(defaultPoints);
         saveKnowledgePoints(defaultPoints);
       }
     } catch (e) {
       console.error('加载知识点数据失败:', e);
+    } finally {
+      // 停止加载动画
+      setIsLoading(false);
+      loadingAnimation.stopAnimation();
     }
-  }, [department, saveKnowledgePoints]);
+  }, [department, saveKnowledgePoints, loadingAnimation]);
 
   // 包装setKnowledgePoints以自动保存
   const updateKnowledgePoints = (newPoints) => {
@@ -1003,13 +1091,19 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   
   // 过滤知识点
   const filteredKnowledgePoints = knowledgePoints.filter(point => {
-    if (!searchKeyword.trim()) return true;
-    const query = searchKeyword.toLowerCase();
-    return (
-      point.name.toLowerCase().includes(query) ||
-      point.description.toLowerCase().includes(query) ||
-      point.category.toLowerCase().includes(query)
-    );
+    // 搜索关键词过滤
+    const matchesSearch = !searchKeyword.trim() || (
+      () => {
+        const query = searchKeyword.toLowerCase();
+        return (
+          point.name.toLowerCase().includes(query) ||
+          point.description.toLowerCase().includes(query) ||
+          point.category.toLowerCase().includes(query)
+        );
+      }
+    )();
+    
+    return matchesSearch;
   }).sort((a, b) => {
     // 新创建的知识点优先显示在顶部
     const aIsNew = a.name === '新知识点' && a.description === '请编辑知识点描述';
@@ -1039,14 +1133,14 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   // 获取专业对应的颜色
   const getColorForProfession = (name) => {
     const colorMap = {
-      '生产技术': '#3B82F6',
+      '生产技术': '#3498DB',
       '应急指挥': '#EF4444',
-      '机电设备': '#10B981',
+      '机电设备': '#2ECC71',
       '一通三防': '#F59E0B',
       '地测防治水': '#8B5CF6',
       '安全监管': '#EC4899'
     };
-    return colorMap[name] || '#3B82F6';
+    return colorMap[name] || '#3498DB';
   };
 
   // 启动动画
@@ -1121,8 +1215,30 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
           {/* 移除铃铛图标 */}
         </View>
       </View>
-      
-      <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+      {showVisualization ? (
+  /* 可视化视图 */
+  <View style={{ flex: 1, padding: 16 }}>
+    <InfoGraphicView items={knowledgePoints} />
+    <TouchableOpacity 
+    style={{ 
+        marginTop: 16, 
+        padding: 16, 
+      backgroundColor: '#3498DB', 
+      borderRadius: 12,
+        alignItems: 'center' 
+      }}
+      onPress={() => setShowVisualization(false)}
+    >
+      <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '600' }}>
+        返回列表
+      </Text>
+    </TouchableOpacity>
+  </View>
+) : (
+      <ScrollView 
+        style={styles.content} 
+        showsVerticalScrollIndicator={false}
+      >
 
 
         {/* 权限标识 */}
@@ -1154,6 +1270,8 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
               color={searchExpanded ? professionColor : '#6B7280'}
             />
           </TouchableOpacity>
+          
+
 
           {/* 可展开的搜索框 */}
           {searchExpanded && (
@@ -1165,13 +1283,15 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                 placeholder="搜索知识点..."
                 placeholderTextColor="#9CA3AF"
                 value={searchQuery}
-                onChangeText={(text) => setSearchQuery(text)}
+                onChangeText={(text) => {
+                  setSearchQuery(text);
+                  setSearchKeyword(text);
+                }}
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => {
                   setSearchFocused(false);
                   if (!searchQuery) setSearchExpanded(false);
                 }}
-                onSubmitEditing={() => setSearchKeyword(searchQuery)}
                 autoFocus
               />
               {searchQuery.length > 0 && (
@@ -1211,6 +1331,8 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                     fileCount: 0,
                     icon: 'star',
                     department: department,
+                    category: '未分类',
+                    tags: [],
                     createdAt: today,
                     updatedAt: today,
                     files: []
@@ -1321,11 +1443,52 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                   <Text style={[styles.actionButtonText, selectedTool === 'import' && styles.actionButtonTextActive]}>导入</Text>
                 </Animated.View>
               </TouchableOpacity>
+            
+            {/* 图表可视化按钮 - 新增 */}
+            <TouchableOpacity
+           style={styles.actionButton}
+              activeOpacity={0.9}
+              onPress={() => setShowVisualization(true)}
+            >
+              <Animated.View>
+                <MaterialCommunityIcons 
+                  name="chart-bell-curve" 
+                  size={20} 
+               color="#6B7280" 
+                />
+                <Text style={styles.actionButtonText}>图表</Text>
+              </Animated.View>
+            </TouchableOpacity>
             </>
             )}
           </Animated.View>
 
+        {/* 加载动效 */}
+        {isLoading && (
+          <View style={styles.loadingContainer}>
+            <Animated.View
+              style={[
+                styles.loadingIndicator,
+                {
+                  transform: [
+                    {
+                      rotate: loadingAnimation.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0deg', '360deg'],
+                      }),
+                    },
+                  ],
+                },
+              ]}
+            >
+              <MaterialCommunityIcons name="cog" size={40} color={professionColor} />
+            </Animated.View>
+            <Text style={styles.loadingText}>加载中...</Text>
+          </View>
+        )}
+        
         {/* 知识点列表 */}
+        {!isLoading && (
         <Animated.View
          style={[
            styles.filesSection,
@@ -1398,95 +1561,78 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                 showsVerticalScrollIndicator={true}
                 contentContainerStyle={styles.knowledgeListContent}
               >
-                {filteredKnowledgePoints.map((point, index) => (
-                  <TouchableOpacity
-                    key={point.id}
-                    style={[styles.knowledgeCard, index === filteredKnowledgePoints.length - 1 && styles.knowledgeCardLast]}
-                    onPress={() => {
-                      if (isBatchMode) {
-                        togglePointSelection(point.id);
-                      } else if (onKnowledgePointPress) {
-                        onKnowledgePointPress(point, handleUpdateKnowledgePoint, { department, profession });
-                      }
-                    }}
-                    onLongPress={() => {
-                      if (!isBatchMode) {
-                        toggleBatchMode();
-                        togglePointSelection(point.id);
-                      }
-                    }}
-                    activeOpacity={0.9}
-                    onPressIn={() => {
-                      Animated.spring(scaleAnim, {
-                        toValue: 0.98,
-                        useNativeDriver: true,
-                      }).start();
-                    }}
-                    onPressOut={() => {
-                      Animated.spring(scaleAnim, {
-                        toValue: 1,
-                        friction: 4,
-                        tension: 40,
-                        useNativeDriver: true,
-                      }).start();
-                    }}
-                  >
-                    <Animated.View style={{ transform: [{ scale: scaleAnim }], flexDirection: 'row', alignItems: 'center', width: '100%', position: 'relative' }}>
-                      {/* 标签 */}
-                      <View style={styles.knowledgeTag}>
-                        <Text style={styles.knowledgeTagText}>#</Text>
+                {filteredKnowledgePoints.map((point, index) => {
+                  return (
+                    <TouchableOpacity
+                      key={point.id}
+                      style={[styles.knowledgeCard, index === filteredKnowledgePoints.length - 1 && styles.knowledgeCardLast]}
+                      onPress={() => {
+                        if (isBatchMode) {
+                          togglePointSelection(point.id);
+                        } else if (onKnowledgePointPress) {
+                          onKnowledgePointPress(point, handleUpdateKnowledgePoint, { department, profession });
+                        }
+                      }}
+                      onLongPress={() => {
+                        if (!isBatchMode) {
+                          toggleBatchMode();
+                          togglePointSelection(point.id);
+                        }
+                      }}
+                      activeOpacity={0.9}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', width: '100%', position: 'relative' }}>
+                        {/* 知识点内容 */}
+                        <View style={styles.knowledgeContent}>
+                          <Text style={styles.knowledgeName} numberOfLines={2}>{point.name}</Text>
+                        </View>
+                        
+                        {/* 箭头 */}
+                        <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
+                        
+                        {/* 圆形勾选框 - 绝对定位在右侧 */}
+                        {isBatchMode && (
+                          <TouchableOpacity
+                            style={{
+                              position: 'absolute',
+                              top: '50%',
+                              right: 16,
+                              marginTop: -10,
+                              width: 20,
+                              height: 20,
+                              borderRadius: 10,
+                              borderWidth: 2,
+                              borderColor: isPointSelected(point.id) ? professionColor : '#9CA3AF', // 选中时蓝色，未选中灰色
+                              backgroundColor: isPointSelected(point.id) ? professionColor : '#FFFFFF', // 选中时蓝色填充
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              zIndex: 9999, // 提高层级
+                              shadowColor: '#000',
+                              shadowOffset: { width: 0, height: 2 },
+                              shadowOpacity: isPointSelected(point.id) ? 0.8 : 0.3, // 选中时阴影更深
+                              shadowRadius: 4,
+                              elevation: isPointSelected(point.id) ? 5 : 3,
+                            }}
+                            onPress={(e) => {
+                              e.stopPropagation(); // 阻止事件冒泡
+                              console.log('=== 勾选框被点击 ===');
+                              console.log('知识点 ID:', point.id);
+                              console.log('当前是否已选中:', isPointSelected(point.id));
+                              togglePointSelection(point.id);
+                              console.log('=====================');
+                            }}
+                            activeOpacity={0.7}
+                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} // 扩大点击区域
+                          >
+                            {isPointSelected(point.id) && (
+                              <MaterialCommunityIcons name="check" size={12} color="#FFFFFF" />
+                            )}
+                          </TouchableOpacity>
+                        )}
                       </View>
-                      
-                      {/* 知识点内容 */}
-                      <View style={styles.knowledgeContent}>
-                        <Text style={styles.knowledgeName} numberOfLines={2}>{point.name}</Text>
-                      </View>
-                      
-                      {/* 箭头 */}
-                      <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
-                      
-                      {/* 圆形勾选框 - 绝对定位在右侧 */}
-                      {isBatchMode && (
-                        <TouchableOpacity
-                          style={{
-                            position: 'absolute',
-                            top: '50%',
-                            right: 16,
-                            marginTop: -10,
-                            width: 20,
-                            height: 20,
-                            borderRadius: 10,
-                            borderWidth: 2,
-                            borderColor: isPointSelected(point.id) ? professionColor : '#9CA3AF', // 选中时蓝色，未选中灰色
-                            backgroundColor: isPointSelected(point.id) ? professionColor : '#FFFFFF', // 选中时蓝色填充
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            zIndex: 9999, // 提高层级
-                            shadowColor: '#000',
-                            shadowOffset: { width: 0, height: 2 },
-                            shadowOpacity: isPointSelected(point.id) ? 0.8 : 0.3, // 选中时阴影更深
-                            shadowRadius: 4,
-                            elevation: isPointSelected(point.id) ? 5 : 3,
-                          }}
-                          onPress={(e) => {
-                            e.stopPropagation(); // 阻止事件冒泡
-                            console.log('=== 勾选框被点击 ===');
-                            console.log('知识点 ID:', point.id);
-                            console.log('当前是否已选中:', isPointSelected(point.id));
-                            togglePointSelection(point.id);
-                            console.log('=====================');
-                          }}
-                          activeOpacity={0.7}
-                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} // 扩大点击区域
-                        >
-                          {isPointSelected(point.id) && (
-                            <MaterialCommunityIcons name="check" size={12} color="#FFFFFF" />
-                          )}
-                        </TouchableOpacity>
-                      )}
-                    </Animated.View>
-                  </TouchableOpacity>
-                ))}
+                    </TouchableOpacity>
+                  );
+                })}
               </ScrollView>
             ) : (
               <View style={styles.emptyContainer}>
@@ -1503,6 +1649,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             )}
           </View>
         </Animated.View>
+        )}
 
         {/* 最近活动 */}
         <Animated.View 
@@ -1549,7 +1696,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
           </View>
         </Animated.View>
         
-        {/* 导入导出模态框 */}
+        {/* 标签编辑模态框 */}
         {showImportExportModal && (
           <View style={styles.modalOverlay}>
             <View style={styles.modalContainer}>
@@ -2006,7 +2153,117 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             </View>
           </View>
         )}
+        
+        {/* 标签编辑模态框 */}
+        {showTagModal && (
+          <View style={styles.modalOverlay}>
+            <View style={[styles.modalContent, { borderColor: professionColor }]}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>编辑标签</Text>
+                <TouchableOpacity onPress={() => setShowTagModal(false)}>
+                  <MaterialCommunityIcons name="close" size={24} color="#6B7280" />
+                </TouchableOpacity>
+              </View>
+              <View style={styles.modalBody}>
+                <Text style={styles.modalSubtitle}>为知识点添加标签，多个标签用空格分隔</Text>
+                <View style={styles.tagInputContainer}>
+                  <TextInput
+                    style={styles.tagInput}
+                    placeholder="输入标签..."
+                    placeholderTextColor="#9CA3AF"
+                    value={tagInput}
+                    onChangeText={setTagInput}
+                    onSubmitEditing={addTag}
+                    returnKeyType="done"
+                  />
+                  <TouchableOpacity style={[styles.addTagButton, { backgroundColor: professionColor }]} onPress={addTag}>
+                    <MaterialCommunityIcons name="plus" size={20} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </View>
+                <View style={styles.tagsList}>
+                  {tags.map((tag, index) => (
+                    <View key={index} style={[styles.tagItem, { backgroundColor: professionColor + '10' }]}>
+                      <Text style={[styles.tagItemText, { color: professionColor }]}>{tag}</Text>
+                      <TouchableOpacity onPress={() => removeTag(tag)}>
+                        <MaterialCommunityIcons name="close-circle" size={16} color={professionColor} />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              </View>
+              <View style={styles.modalFooter}>
+                <TouchableOpacity style={[styles.modalButton, styles.cancelButton]} onPress={() => setShowTagModal(false)}>
+                  <Text style={styles.cancelButtonText}>取消</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.modalButton, styles.saveButton, { backgroundColor: professionColor }]} onPress={saveTags}>
+                  <Text style={styles.saveButtonText}>保存</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        )}
+        
+        {/* 标签筛选模态框 */}
+        {showTagFilter && (
+          <View style={styles.modalOverlay}>
+            <View style={[styles.modalContent, { borderColor: professionColor }]}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>标签筛选</Text>
+                <TouchableOpacity onPress={() => setShowTagFilter(false)}>
+                  <MaterialCommunityIcons name="close" size={24} color="#6B7280" />
+                </TouchableOpacity>
+              </View>
+              <View style={styles.modalBody}>
+                <Text style={styles.modalSubtitle}>选择要筛选的标签（可多选）</Text>
+                <ScrollView style={styles.tagFilterList} showsVerticalScrollIndicator={false}>
+                  {allTags.length > 0 ? (
+                    allTags.map((tag, index) => (
+                      <TouchableOpacity
+                        key={index}
+                        style={[
+                          styles.tagFilterItem,
+                          selectedTags.includes(tag) && { backgroundColor: professionColor + '10' }
+                        ]}
+                        onPress={() => toggleTagSelection(tag)}
+                      >
+                        <View style={[
+                          styles.tagFilterCheckbox,
+                          selectedTags.includes(tag) && { borderColor: professionColor, backgroundColor: professionColor }
+                        ]}>
+                          {selectedTags.includes(tag) && (
+                            <MaterialCommunityIcons name="check" size={16} color="#FFFFFF" />
+                          )}
+                        </View>
+                        <Text style={[
+                          styles.tagFilterText,
+                          selectedTags.includes(tag) && { color: professionColor, fontWeight: '600' }
+                        ]}>
+                          {tag}
+                        </Text>
+                      </TouchableOpacity>
+                    ))
+                  ) : (
+                    <View style={styles.emptyTagsContainer}>
+                      <MaterialCommunityIcons name="tag-outline" size={48} color="#D1D5DB" />
+                      <Text style={styles.emptyTagsText}>暂无标签</Text>
+                      <Text style={styles.emptyTagsSubtext}>为知识点添加标签后即可使用标签筛选功能</Text>
+                    </View>
+                  )}
+                </ScrollView>
+              </View>
+              <View style={styles.modalFooter}>
+                <TouchableOpacity style={[styles.modalButton, styles.cancelButton]} onPress={clearTagFilter}>
+                  <Text style={styles.cancelButtonText}>清除</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.modalButton, styles.saveButton, { backgroundColor: professionColor }]} onPress={applyTagFilter}>
+                  <Text style={styles.saveButtonText}>应用筛选</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        )}
       </ScrollView>
+      )}
     </View>
   );
 };
@@ -2014,7 +2271,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: '#F5F7FA',
   },
   // 顶部导航栏
   topNavBar: {
@@ -2026,7 +2283,7 @@ const styles = StyleSheet.create({
     paddingTop: Platform.OS === 'ios' ? 56 : 48,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
+    borderBottomColor: '#E1E8ED',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.1,
@@ -2034,6 +2291,206 @@ const styles = StyleSheet.create({
     elevation: 3,
     width: '100%',
     zIndex: 100,
+  },
+  // 标签相关样式
+  tagsContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: 8,
+    gap: 8,
+  },
+  tag: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: '#E5E7EB',
+  },
+  tagText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: '#6B7280',
+  },
+  tagEditButton: {
+    padding: 8,
+    marginRight: 8,
+  },
+  // 标签编辑模态框样式
+  modalOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 1000,
+  },
+  modalContent: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 24,
+    width: '80%',
+    maxWidth: 400,
+    borderWidth: 2,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#1F2937',
+  },
+  modalBody: {
+    marginBottom: 24,
+  },
+  modalSubtitle: {
+    fontSize: 14,
+    color: '#6B7280',
+    marginBottom: 16,
+  },
+  tagInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  tagInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 16,
+    marginRight: 8,
+  },
+  addTagButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  tagsList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  tagItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    gap: 6,
+  },
+  tagItemText: {
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  modalFooter: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 12,
+  },
+  modalButton: {
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 8,
+  },
+  cancelButton: {
+    backgroundColor: '#F3F4F6',
+  },
+  cancelButtonText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#6B7280',
+  },
+  saveButton: {
+    backgroundColor: '#3B82F6',
+  },
+  saveButtonText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  // 标签筛选相关样式
+  tagBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#3B82F6',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  tagBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  tagFilterList: {
+    maxHeight: 300,
+  },
+  tagFilterItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  tagFilterCheckbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 4,
+    borderWidth: 2,
+    borderColor: '#D1D5DB',
+    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  tagFilterText: {
+    fontSize: 16,
+    color: '#1F2937',
+  },
+  emptyTagsContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 40,
+  },
+  emptyTagsText: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#6B7280',
+    marginTop: 16,
+    marginBottom: 8,
+  },
+  emptyTagsSubtext: {
+    fontSize: 14,
+    color: '#9CA3AF',
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  // 加载动效样式
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 40,
+  },
+  loadingIndicator: {
+    width: 80,
+    height: 80,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#6B7280',
   },
   backButton: {
     padding: 12,
@@ -2043,7 +2500,7 @@ const styles = StyleSheet.create({
   topNavTitle: {
     fontSize: 22,
     fontWeight: '700',
-    color: '#111827',
+    color: '#2C3E50',
   },
   topNavRight: {
     padding: 16,
@@ -2125,7 +2582,7 @@ const styles = StyleSheet.create({
   },
   // 知识篮子容器
   knowledgeBasketContainer: {
-    backgroundColor: '#E5E7EB',
+    backgroundColor: '#E1E8ED',
     borderRadius: 16,
     padding: 16,
     marginBottom: 24,
@@ -2153,7 +2610,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#D1D5DB',
+    borderColor: '#E1E8ED',
     marginBottom: 12,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
@@ -2188,7 +2645,7 @@ const styles = StyleSheet.create({
   knowledgeName: {
     fontSize: 16,
     fontWeight: '500',
-    color: '#1F2937',
+    color: '#2C3E50',
     lineHeight: 24,
   },
   knowledgeMeta: {

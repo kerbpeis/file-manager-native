@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { 
   StyleSheet, 
@@ -13,9 +13,9 @@ import {
   ActivityIndicator,
   Dimensions
 } from 'react-native';
-// 移除SafeAreaProvider和SafeAreaView导入
 import { LinearGradient } from 'expo-linear-gradient';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { colors, typography, spacing, borderRadius, shadows } from './constants/theme';
 
 // 导入自定义组件
 import AuthScreen from './components/AuthScreen';
@@ -25,6 +25,9 @@ import DepartmentPage from './components/DepartmentPage';
 import AttendancePage from './components/AttendancePage';
 import SectionRoomPage from './components/SectionRoomPage';
 import KnowledgePointDetailPage from './components/KnowledgePointDetailPage';
+import SocialPage from './components/SocialPage';
+import PostDetailPage from './components/PostDetailPage';
+import VisualizationTestPage from './components/VisualizationTestPage'; // 可视化测试页面
 
 // 导入模拟数据
 import { professions } from './data/mockData';
@@ -67,7 +70,10 @@ export default function App() {
     showSectionRoomPage: false,
     selectedDepartment: null,
     showKnowledgePointDetail: false,
-    selectedKnowledgePoint: null
+    selectedKnowledgePoint: null,
+    showSocialPage: false,
+    showPostDetail: false,
+    selectedPostId: null
   });
   
   // 解构状态以便使用
@@ -97,12 +103,23 @@ export default function App() {
     showSectionRoomPage,
     selectedDepartment,
     showKnowledgePointDetail,
-    selectedKnowledgePoint
+    selectedKnowledgePoint,
+    showSocialPage,
+    showPostDetail,
+    selectedPostId
   } = uiState;
   // 使用导入的专业分类数据
   // 动画值
   const tabOpacity = useRef(new Animated.Value(1)).current;
   const tabScale = useRef(new Animated.Value(1)).current;
+  
+  // 页面切换动画值
+  const departmentPageOpacity = useRef(new Animated.Value(0)).current;
+  const departmentPageTranslateX = useRef(new Animated.Value(100)).current;
+  const sectionRoomPageOpacity = useRef(new Animated.Value(0)).current;
+  const sectionRoomPageTranslateX = useRef(new Animated.Value(100)).current;
+  const knowledgePointDetailOpacity = useRef(new Animated.Value(0)).current;
+  const knowledgePointDetailTranslateX = useRef(new Animated.Value(100)).current;
   
   // 优化的tab切换动画
   const handleTabChange = useCallback((tab) => {
@@ -201,16 +218,49 @@ export default function App() {
       selectedProfession: profession
     }));
     console.log('已设置 showDepartmentPage 为 true');
-  }, []);
+    
+    // 重置动画值
+    departmentPageOpacity.setValue(0);
+    departmentPageTranslateX.setValue(100);
+    
+    // 执行进入动画
+    Animated.parallel([
+      Animated.timing(departmentPageOpacity, {
+        toValue: 1,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+      Animated.timing(departmentPageTranslateX, {
+        toValue: 0,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [departmentPageOpacity, departmentPageTranslateX]);
 
   // 返回社区页面
   const handleBackToCommunity = useCallback(() => {
-    setUiState(prev => ({
-      ...prev,
-      showDepartmentPage: false,
-      selectedProfession: null
-    }));
-  }, []);
+    // 执行退出动画
+    Animated.parallel([
+      Animated.timing(departmentPageOpacity, {
+        toValue: 0,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+      Animated.timing(departmentPageTranslateX, {
+        toValue: -100,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      // 动画完成后更新状态
+      setUiState(prev => ({
+        ...prev,
+        showDepartmentPage: false,
+        selectedProfession: null
+      }));
+    });
+  }, [departmentPageOpacity, departmentPageTranslateX]);
 
   // 处理考勤页面显示
   const handleShowAttendance = useCallback(() => {
@@ -260,16 +310,49 @@ export default function App() {
       showSectionRoomPage: true,
       selectedDepartment: department
     }));
-  }, []);
+    
+    // 重置动画值
+    sectionRoomPageOpacity.setValue(0);
+    sectionRoomPageTranslateX.setValue(100);
+    
+    // 执行进入动画
+    Animated.parallel([
+      Animated.timing(sectionRoomPageOpacity, {
+        toValue: 1,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+      Animated.timing(sectionRoomPageTranslateX, {
+        toValue: 0,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [sectionRoomPageOpacity, sectionRoomPageTranslateX]);
   
   // 处理资料室页面返回
   const handleBackFromSectionRoom = useCallback(() => {
-    setUiState(prev => ({
-      ...prev,
-      showSectionRoomPage: false,
-      selectedDepartment: null
-    }));
-  }, []);
+    // 执行退出动画
+    Animated.parallel([
+      Animated.timing(sectionRoomPageOpacity, {
+        toValue: 0,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+      Animated.timing(sectionRoomPageTranslateX, {
+        toValue: -100,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      // 动画完成后更新状态
+      setUiState(prev => ({
+        ...prev,
+        showSectionRoomPage: false,
+        selectedDepartment: null
+      }));
+    });
+  }, [sectionRoomPageOpacity, sectionRoomPageTranslateX]);
   
   // 处理知识点点击事件，导航到知识点详情页面
   const handleKnowledgePointPress = useCallback((knowledgePoint, onUpdateKnowledgePoint, sectionInfo = null) => {
@@ -280,14 +363,82 @@ export default function App() {
       onUpdateKnowledgePoint: onUpdateKnowledgePoint,
       knowledgePointSectionInfo: sectionInfo
     }));
-  }, []);
+    
+    // 重置动画值
+    knowledgePointDetailOpacity.setValue(0);
+    knowledgePointDetailTranslateX.setValue(100);
+    
+    // 执行进入动画
+    Animated.parallel([
+      Animated.timing(knowledgePointDetailOpacity, {
+        toValue: 1,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+      Animated.timing(knowledgePointDetailTranslateX, {
+        toValue: 0,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [knowledgePointDetailOpacity, knowledgePointDetailTranslateX]);
   
   // 处理知识点详情页面返回
   const handleBackFromKnowledgePoint = useCallback(() => {
+    // 执行退出动画
+    Animated.parallel([
+      Animated.timing(knowledgePointDetailOpacity, {
+        toValue: 0,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+      Animated.timing(knowledgePointDetailTranslateX, {
+        toValue: -100,
+        duration: 300,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      // 动画完成后更新状态
+      setUiState(prev => ({
+        ...prev,
+        showKnowledgePointDetail: false,
+        selectedKnowledgePoint: null
+      }));
+    });
+  }, [knowledgePointDetailOpacity, knowledgePointDetailTranslateX]);
+  
+  // 处理社交页面显示
+  const handleShowSocial = useCallback(() => {
     setUiState(prev => ({
       ...prev,
-      showKnowledgePointDetail: false,
-      selectedKnowledgePoint: null
+      showSocialPage: true,
+      showNavigationMenu: false
+    }));
+  }, []);
+  
+  // 处理社交页面返回
+  const handleBackFromSocial = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showSocialPage: false
+    }));
+  }, []);
+  
+  // 处理帖子详情页面显示
+  const handleShowPostDetail = useCallback((postId) => {
+    setUiState(prev => ({
+      ...prev,
+      showPostDetail: true,
+      selectedPostId: postId
+    }));
+  }, []);
+  
+  // 处理帖子详情页面返回
+  const handleBackFromPostDetail = useCallback(() => {
+    setUiState(prev => ({
+      ...prev,
+      showPostDetail: false,
+      selectedPostId: null
     }));
   }, []);
   
@@ -497,6 +648,22 @@ export default function App() {
                 </View>
               </View>
               
+              {/* 社交功能 */}
+              <TouchableOpacity 
+                style={styles.navigationItem} 
+                onPress={(event) => {
+                  // 阻止事件冒泡，确保导航项点击事件正常工作
+                  event.stopPropagation();
+                  handleShowSocial();
+                }}
+                activeOpacity={0.7}
+              >
+                <View style={styles.navigationItemIconContainer}>
+                  <MaterialCommunityIcons name="forum-outline" size={24} color="#3B82F6" style={styles.navigationItemIcon} />
+                </View>
+                <Text style={[styles.navigationItemText, { color: '#3B82F6', fontWeight: '600' }]}>社区论坛</Text>
+              </TouchableOpacity>
+              
               {/* 考勤功能 */}
               <TouchableOpacity 
                 style={styles.navigationItem} 
@@ -678,24 +845,36 @@ export default function App() {
                 />
               ) : showSectionRoomPage ? (
                 <SectionRoomPage 
-                  profession={selectedProfession}
+                 profession={selectedProfession}
                   department={selectedDepartment}
                   onBack={handleBackFromSectionRoom}
                   userDepartment={userDepartment}
                   userSection={userSection}
                   onKnowledgePointPress={handleKnowledgePointPress}
                   onUpdateKnowledgePoint={(updatedKnowledgePoint) => {
-                    console.log('收到知识点更新:', updatedKnowledgePoint);
+                   console.log('收到知识点更新:', updatedKnowledgePoint);
                   }}
                 />
+              ) : uiState.showVisualizationTest ? (
+                <VisualizationTestPage />
               ) : showDepartmentPage ? (
                 <DepartmentPage 
-                  profession={selectedProfession}
+                 profession={selectedProfession}
                   onBack={handleBackToCommunity}
                   onDepartmentPress={handleDepartmentPress}
                   userDepartment={userDepartment}
                   userSection={userSection}
                   checkFilePermission={checkFilePermission}
+                />
+              ) : showSocialPage ? (
+                <SocialPage 
+                  onBack={handleBackFromSocial}
+                  onPostPress={handleShowPostDetail}
+                />
+              ) : showPostDetail ? (
+                <PostDetailPage 
+                 postId={selectedPostId}
+                  onBack={handleBackFromPostDetail}
                 />
               ) : (
                 /* 使用TabContent组件替代原有的tab内容实现 */
@@ -723,133 +902,129 @@ export default function App() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: colors.background,
   },
   // 登录/注册界面样式
   authContainer: {
     flex: 1,
   },
   gradientBackground: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#3B82F6',
+   ...StyleSheet.absoluteFillObject,
+   backgroundColor: colors.primary,
   },
   gradientOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.1)',
+   ...StyleSheet.absoluteFillObject,
+   backgroundColor: 'rgba(0, 0, 0, 0.1)',
   },
   authCard: {
     margin: 24,
     padding: 32,
     marginTop: '20%',
-    backgroundColor: 'white',
-    borderRadius: 24,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.15,
-    shadowRadius: 24,
-    elevation: 10,
+    backgroundColor: colors.white,
+    borderRadius: borderRadius.card * 1.5,
+    ...shadows.strong,
   },
   authTitle: {
-    fontSize: 36,
-    fontWeight: '700',
-    color: '#111827',
-    marginBottom: 8,
-    textAlign: 'center',
-    letterSpacing: -0.5,
+   fontSize: typography.fontSize.title,
+   fontWeight: typography.fontWeight.bold,
+  color: colors.text,
+   marginBottom: spacing.small,
+   textAlign: 'center',
+   letterSpacing: -0.5,
   },
   authSubtitle: {
-    fontSize: 16,
-    color: '#6B7280',
-    marginBottom: 32,
-    textAlign: 'center',
-    lineHeight: 24,
+   fontSize: typography.fontSize.body,
+  color: '#6B7280',
+   marginBottom: spacing.large,
+   textAlign: 'center',
+   lineHeight: 24,
   },
   inputContainer: {
-    marginBottom: 20,
+    marginBottom: spacing.medium,
   },
   input: {
     width: '100%',
     padding: 16,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: colors.inputBackground,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 12,
-    fontSize: 16,
-    color: '#111827',
+    borderColor: colors.border,
+    borderRadius: borderRadius.input,
+   fontSize: typography.fontSize.body,
+  color: colors.text,
   },
   passwordContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F9FAFB',
+    backgroundColor: colors.inputBackground,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 12,
+    borderColor: colors.border,
+    borderRadius: borderRadius.input,
   },
   passwordInput: {
     flex: 1,
     padding: 16,
-    fontSize: 16,
-    color: '#111827',
+   fontSize: typography.fontSize.body,
+  color: colors.text,
   },
   eyeIcon: {
     padding: 16,
   },
   eyeIconText: {
-    fontSize: 20,
+   fontSize: 20,
   },
   errorText: {
-    color: '#EF4444',
-    fontSize: 12,
-    marginTop: 4,
-    marginLeft: 4,
+  color: colors.error,
+   fontSize: typography.fontSize.caption,
+   marginTop: spacing.tiny,
+   marginLeft: spacing.tiny,
   },
   authButton: {
-    backgroundColor: '#3B82F6',
-    padding: 18,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginBottom: 16,
-    shadowColor: '#3B82F6',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 5,
+   backgroundColor: colors.primary,
+   padding: 18,
+   borderRadius: borderRadius.button,
+   alignItems: 'center',
+   marginBottom: spacing.small,
+   shadowColor: colors.primary,
+   shadowOffset: { width: 0, height: 4 },
+   shadowOpacity: 0.3,
+   shadowRadius: 8,
+   elevation: 5,
   },
   authButtonText: {
-    color: 'white',
-    fontSize: 16,
-    fontWeight: '600',
+  color: colors.white,
+   fontSize: typography.fontSize.body,
+   fontWeight: typography.fontWeight.semibold,
   },
   modeSwitch: {
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 24,
+    marginBottom: spacing.large,
   },
   modeSwitchText: {
-    color: '#6B7280',
-    fontSize: 14,
+   fontSize: typography.fontSize.small,
+  color: '#6B7280',
   },
   modeSwitchLink: {
-    color: '#3B82F6',
-    fontSize: 14,
-    fontWeight: '600',
-    marginLeft: 4,
+  color: colors.primary,
+   fontSize: typography.fontSize.small,
+   fontWeight: typography.fontWeight.semibold,
+   marginLeft: spacing.tiny,
   },
   divider: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 24,
+    marginBottom: spacing.large,
   },
   dividerLine: {
     flex: 1,
     height: 1,
-    backgroundColor: '#E5E7EB',
+    backgroundColor: colors.border,
   },
   dividerText: {
     marginHorizontal: 16,
-    color: '#6B7280',
-    fontSize: 14,
+  color: '#6B7280',
+   fontSize: typography.fontSize.small,
   },
   socialButtons: {
     flexDirection: 'row',
@@ -861,20 +1036,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 14,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: colors.inputBackground,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 12,
-    marginHorizontal: 4,
+    borderColor: colors.border,
+    borderRadius: borderRadius.input,
+    marginHorizontal: spacing.tiny,
   },
   socialIcon: {
-    fontSize: 20,
-    marginRight: 8,
+   fontSize: 20,
+    marginRight: spacing.tiny,
   },
   socialText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#111827',
+   fontSize: typography.fontSize.small,
+   fontWeight: typography.fontWeight.medium,
+  color: colors.text,
   },
   // 用户信息栏
   userHeader: {
@@ -883,8 +1058,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 16,
     paddingHorizontal: 24,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
+    backgroundColor: colors.white,
+    borderBottomWidth:1,
     borderBottomColor: '#F0F0F0',
   },
   userInfo: {
@@ -906,40 +1081,40 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   avatarText: {
-    fontSize: 24,
-    color: 'white',
-    fontWeight: '700',
+   fontSize: 24,
+  color: 'white',
+   fontWeight: '700',
   },
   userName: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#111827',
-    marginBottom: 2,
+   fontSize: 18,
+   fontWeight: '600',
+  color: colors.text,
+   marginBottom: spacing.tiny,
   },
   userEmail: {
-    fontSize: 12,
-    color: '#6B7280',
+   fontSize: typography.fontSize.caption,
+  color: '#6B7280',
   },
   userDepartmentText: {
-    fontSize: 12,
-    color: '#4F46E5',
-    fontWeight: '500',
+   fontSize: typography.fontSize.caption,
+  color: colors.primary,
+   fontWeight: typography.fontWeight.medium,
   },
   logoutButton: {
-    paddingVertical: 8,
+    paddingVertical: spacing.small,
     paddingHorizontal: 16,
-    borderRadius: 8,
+    borderRadius: borderRadius.small,
     backgroundColor: '#FEF2F2',
   },
   logoutText: {
-    fontSize: 14,
-    color: '#EF4444',
-    fontWeight: '600',
+   fontSize: typography.fontSize.small,
+  color: colors.error,
+   fontWeight: typography.fontWeight.semibold,
   },
   // 主内容区域
   mainContent: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: colors.background,
     overflow: 'hidden',
     zIndex: 1,
   },
@@ -951,13 +1126,8 @@ const styles = StyleSheet.create({
     left: 0,
     width: 260,
     height: Dimensions.get('window').height,
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 16,
-    elevation: 10,
-    zIndex: 1000,
+    backgroundColor: colors.white,
+   ...shadows.medium,
     paddingTop: Platform.OS === 'ios' ? 56 : 48,
   },
     
@@ -972,32 +1142,32 @@ const styles = StyleSheet.create({
   navigationHeader: {
     padding: 20,
     borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
+    borderBottomColor: colors.border,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
 
   navigationButton: {
-    padding: 8,
+    padding: spacing.small,
   },
 
   navigationIcon: {
-    fontSize: 24,
-    color: '#111827',
+   fontSize: 24,
+  color: colors.text,
   },
 
   navigationHeaderTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#111827',
+   fontSize: typography.fontSize.subtitle,
+   fontWeight: typography.fontWeight.bold,
+  color: colors.text,
   },
 
   // 用户信息
   navigationUserInfo: {
     padding: 24,
     borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
+    borderBottomColor: colors.border,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
@@ -1007,10 +1177,10 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: '#3B82F6',
+    backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#3B82F6',
+    shadowColor: colors.primary,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.2,
     shadowRadius: 4,
@@ -1018,9 +1188,9 @@ const styles = StyleSheet.create({
   },
 
   navigationAvatarText: {
-    fontSize: 24,
-    fontWeight: '700',
-    color: '#FFFFFF',
+   fontSize: 24,
+   fontWeight: typography.fontWeight.bold,
+  color: colors.white,
   },
 
   navigationUserDetails: {
@@ -1028,31 +1198,31 @@ const styles = StyleSheet.create({
   },
 
   navigationUserName: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#111827',
-    marginBottom: 4,
+   fontSize: typography.fontSize.smallTitle,
+   fontWeight: typography.fontWeight.semibold,
+  color: colors.text,
+   marginBottom: spacing.tiny,
   },
 
   navigationUserEmail: {
-    fontSize: 14,
-    color: '#6B7280',
+   fontSize: typography.fontSize.small,
+  color: '#6B7280',
   },
 
   // 导航分组
   navigationSection: {
-    marginBottom: 24,
+    marginBottom: spacing.large,
   },
 
   navigationSectionTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#6B7280',
-    textTransform: 'uppercase',
-    paddingHorizontal: 24,
-    paddingTop: 24,
-    paddingBottom: 12,
-    letterSpacing: 0.5,
+   fontSize: typography.fontSize.caption,
+   fontWeight: typography.fontWeight.bold,
+  color: '#6B7280',
+   textTransform: 'uppercase',
+   paddingHorizontal: 24,
+   paddingTop: 24,
+   paddingBottom: spacing.small,
+   letterSpacing: 0.5,
   },
 
   // 导航项
@@ -1064,7 +1234,7 @@ const styles = StyleSheet.create({
     gap: 12,
     borderRadius: 16,
     marginHorizontal: 12,
-    marginVertical: 4,
+    marginVertical: spacing.tiny,
   },
 
   navigationItemIcon: {
@@ -1083,8 +1253,8 @@ const styles = StyleSheet.create({
 
   navigationItemText: {
     flex: 1,
-    fontSize: 16,
-    color: '#111827',
+   fontSize: typography.fontSize.body,
+  color: colors.text,
   },
 
   // 打卡徽章
@@ -1092,15 +1262,15 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 10,
-    backgroundColor: '#EF4444',
+    backgroundColor: colors.error,
     justifyContent: 'center',
     alignItems: 'center',
   },
 
   navigationBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#FFFFFF',
+   fontSize: typography.fontSize.caption,
+   fontWeight: typography.fontWeight.bold,
+  color: colors.white,
   },
   navigationFileItem: {
     flexDirection: 'row',
@@ -1108,20 +1278,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 12,
     paddingHorizontal: 16,
-    backgroundColor: '#F9FAFB',
-    borderRadius: 12,
-    marginBottom: 8,
+    backgroundColor: colors.inputBackground,
+    borderRadius: borderRadius.input,
+    marginBottom: spacing.tiny,
   },
 
   navigationFileName: {
-    fontSize: 14,
-    color: '#374151',
+   fontSize: typography.fontSize.small,
+  color: '#374151',
     flex: 1,
   },
 
   navigationFileDate: {
-    fontSize: 12,
-    color: '#6B7280',
+   fontSize: typography.fontSize.caption,
+  color: '#6B7280',
   },
   
   // 导航菜单遮罩层
@@ -1136,13 +1306,13 @@ const styles = StyleSheet.create({
   
   navigationOverlayInner: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: colors.overlay,
   },
     
   // 内容区域
   contentArea: {
     flex: 1,
-    backgroundColor: '#F9FAFB',
+    backgroundColor: colors.background,
     paddingHorizontal: 16,
     paddingTop: 16,
     paddingBottom: 16,
@@ -1154,14 +1324,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     alignItems: 'center',
     paddingVertical: 16,
-    backgroundColor: '#FFFFFF',
-    borderTopWidth: 1,
-    borderTopColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    backgroundColor: colors.white,
+    borderTopWidth:1,
+    borderTopColor: colors.border,
+   ...shadows.light,
   },
   
   // 顶部导航栏
@@ -1172,14 +1338,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 16,
     paddingTop: Platform.OS === 'ios' ? 56 : 48,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.white,
     borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    borderBottomColor: colors.border,
+   ...shadows.light,
     width: '100%',
     // 确保导航栏在最上层
     zIndex: 100,
@@ -1187,7 +1349,7 @@ const styles = StyleSheet.create({
 
   menuButton: {
     padding: 12,
-    borderRadius: 12,
+    borderRadius: borderRadius.button,
     zIndex: 10,
     // 确保按钮在最上层
     position: 'relative',
@@ -1195,34 +1357,34 @@ const styles = StyleSheet.create({
   },
 
   topNavTitle: {
-    fontSize: 22,
-    fontWeight: '700',
-    color: '#111827',
+   fontSize: typography.fontSize.subtitle,
+   fontWeight: typography.fontWeight.bold,
+  color: colors.text,
   },
 
   topNavRight: {
     padding: 16,
-    borderRadius: 12,
+    borderRadius: borderRadius.button,
   },
   navItem: {
     alignItems: 'center',
-    padding: 8,
-    borderRadius: 8,
+    padding: spacing.small,
+    borderRadius: borderRadius.small,
   },
   navItemActive: {
-    backgroundColor: '#F9FAFB',
+    backgroundColor: colors.inputBackground,
   },
   navItemIcon: {
-    fontSize: 24,
-    marginBottom: 4,
+   fontSize: 24,
+    marginBottom: spacing.tiny,
   },
   navItemLabel: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#6B7280',
+   fontSize: typography.fontSize.small,
+   fontWeight: typography.fontWeight.medium,
+  color: '#6B7280',
   },
   navItemLabelActive: {
-    color: '#3B82F6',
+  color: colors.primary,
   },
   // 底部弹窗
   bottomSheetOverlay: {
@@ -1231,11 +1393,11 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: colors.overlay,
     justifyContent: 'flex-end',
   },
   bottomSheet: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.white,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     padding: 24,
@@ -1247,7 +1409,7 @@ const styles = StyleSheet.create({
   sheetHandle: {
     width: 48,
     height: 4,
-    backgroundColor: '#E5E7EB',
+    backgroundColor: colors.border,
     borderRadius: 9999,
   },
   sheetAction: {
@@ -1255,26 +1417,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 16,
     padding: 16,
-    borderRadius: 12,
-    marginBottom: 8,
+    borderRadius: borderRadius.button,
+    marginBottom: spacing.tiny,
   },
   sheetActionIcon: {
     width: 40,
     height: 40,
-    borderRadius: 8,
+    borderRadius: borderRadius.small,
     justifyContent: 'center',
     alignItems: 'center',
   },
   sheetActionIconText: {
-    fontSize: 20,
+   fontSize: 20,
   },
   sheetActionText: {
     flex: 1,
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#111827',
+   fontSize: typography.fontSize.body,
+   fontWeight: typography.fontWeight.medium,
+  color: colors.text,
   },
   sheetActionDangerText: {
-    color: '#EF4444',
+  color: colors.error,
   },
 });
