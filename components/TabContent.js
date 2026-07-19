@@ -679,6 +679,12 @@ const TabContent = ({
       risks: Array.isArray(answer?.risks) && answer.risks.length ? answer.risks : fallback.risks,
       sources,
       confidence: answer?.confidence || fallback.confidence,
+      intent: answer?.intent || 'qa',
+      intentLabel: answer?.intentLabel || '问答',
+      checklist: Array.isArray(answer?.checklist) ? answer.checklist : [],
+      riskLevel: answer?.riskLevel || 'normal',
+      highRiskScenarios: Array.isArray(answer?.highRiskScenarios) ? answer.highRiskScenarios : [],
+      disclaimer: answer?.disclaimer || null,
       queryTerms: Array.isArray(answer?.queryTerms) ? answer.queryTerms : [],
       followupOf: answer?.followupOf || null,
       contextUsed: answer?.contextUsed || null,
@@ -2523,6 +2529,10 @@ const TabContent = ({
     const answerRisks = Array.isArray(currentAnswer.risks) && currentAnswer.risks.length
       ? currentAnswer.risks
       : ['正式执行前需复核现场条件'];
+    const answerDisclaimer = currentAnswer.disclaimer || null;
+    const answerHighRiskScenarios = Array.isArray(currentAnswer.highRiskScenarios) ? currentAnswer.highRiskScenarios : [];
+    const answerChecklist = Array.isArray(currentAnswer.checklist) ? currentAnswer.checklist : [];
+    const answerIntentLabel = currentAnswer.intentLabel || '';
 
     if (['requesting', 'recording', 'paused', 'processing'].includes(agentRecordingPhase)) {
       return renderAgentRecordingSession();
@@ -2648,6 +2658,54 @@ const TabContent = ({
                 ))}
               </View>
             </View>
+
+            {answerChecklist.length ? (
+              <View style={styles.agentAnswerSection}>
+                <View style={styles.agentAnswerSectionHeader}>
+                  <View style={styles.agentAnswerLabelCompact}>
+                    <View style={styles.agentAnswerLabelIcon}>
+                      <MaterialCommunityIcons name="clipboard-check-outline" size={18} color={colors.secondary} />
+                    </View>
+                    <Text style={styles.agentAnswerLabelText}>{answerIntentLabel || '检查清单'}</Text>
+                  </View>
+                  <Text style={styles.agentAnswerSectionCount}>
+                    {answerChecklist.reduce((count, group) => count + (Array.isArray(group.items) ? group.items.length : 0), 0)} 项
+                  </Text>
+                </View>
+                <View style={styles.agentSourcePanel}>
+                  {answerChecklist.map((group, groupIndex) => (
+                    <View
+                      key={`${group.documentTitle}-${groupIndex}`}
+                      style={groupIndex !== answerChecklist.length - 1 ? styles.agentSourceRowDivider : null}
+                    >
+                      <Text style={styles.agentChecklistGroupTitle}>
+                        {group.documentTitle}{group.version ? ` · ${group.version}` : ''}
+                      </Text>
+                      {(Array.isArray(group.items) ? group.items : []).map((item, itemIndex) => (
+                        <View key={`${groupIndex}-${itemIndex}`} style={styles.agentChecklistItem}>
+                          <MaterialCommunityIcons name="checkbox-marked-circle-outline" size={17} color={colors.secondary} />
+                          <Text style={styles.agentChecklistItemText}>{item}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            {answerDisclaimer ? (
+              <View style={styles.agentHighRiskBanner}>
+                <View style={styles.agentRiskIcon}>
+                  <MaterialCommunityIcons name="shield-alert-outline" size={18} color={colors.errorText} />
+                </View>
+                <View style={styles.agentHighRiskCopy}>
+                  {answerHighRiskScenarios.length ? (
+                    <Text style={styles.agentHighRiskTitle}>高风险场景：{answerHighRiskScenarios.join('、')}</Text>
+                  ) : null}
+                  <Text style={styles.agentHighRiskText}>{answerDisclaimer}</Text>
+                </View>
+              </View>
+            ) : null}
 
             <View style={styles.agentRiskRow}>
               <View style={styles.agentRiskIcon}>
@@ -6550,6 +6608,52 @@ const styles = StyleSheet.create({
     paddingLeft: spacing.sm,
     borderLeftWidth: 2,
     borderLeftColor: colors.border,
+  },
+  agentHighRiskBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: colors.errorSoft,
+    borderRadius: borderRadius.card,
+    padding: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  agentHighRiskCopy: {
+    flex: 1,
+  },
+  agentHighRiskTitle: {
+    fontFamily: profileFontStack,
+    color: colors.errorText,
+    fontSize: typography.fontSize.small,
+    fontWeight: typography.fontWeight.black,
+  },
+  agentHighRiskText: {
+    fontFamily: profileFontStack,
+    color: colors.errorText,
+    fontSize: typography.fontSize.tiny,
+    lineHeight: 18,
+    marginTop: spacing.xs,
+  },
+  agentChecklistGroupTitle: {
+    fontFamily: profileFontStack,
+    color: colors.text,
+    fontSize: typography.fontSize.small,
+    fontWeight: typography.fontWeight.black,
+    paddingHorizontal: spacing.sm,
+    paddingTop: spacing.sm,
+  },
+  agentChecklistItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingHorizontal: spacing.sm,
+    paddingTop: spacing.xs,
+  },
+  agentChecklistItemText: {
+    flex: 1,
+    fontFamily: profileFontStack,
+    color: colors.textSecondary,
+    fontSize: typography.fontSize.tiny,
+    lineHeight: 18,
+    marginLeft: spacing.xs,
   },
   agentShowSourcesButton: {
     minHeight: 36,
