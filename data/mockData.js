@@ -1,174 +1,323 @@
-// 部门列表
-export const departments = ['技术部', '产品部', '市场部', '设计部'];
+export const departments = [
+  '生产技术部',
+  '安全监察部',
+  '通风防突部',
+  '机电运输部',
+  '地测防治水部',
+  '调度指挥中心',
+];
 
-// 模拟文件数据
 export const mockFiles = [
   {
     id: 1,
-    name: '项目文档.pdf',
+    name: '综采工作面作业规程.pdf',
     type: 'pdf',
-    size: '3.5 MB',
-    modified: '2分钟前',
-    icon: '📄',
-    color: '#F97316',
-    department: '技术部'
+    size: '8.4 MB',
+    modified: '2小时前',
+    icon: 'file-pdf-box',
+    color: '#1F6F8B',
+    department: '生产技术部',
   },
   {
     id: 2,
-    name: '产品设计稿.fig',
-    type: 'fig',
-    size: '12.8 MB',
-    modified: '1小时前',
-    icon: '🎨',
-    color: '#A855F7',
-    department: '设计部'
+    name: '瓦斯检查工岗位标准.docx',
+    type: 'docx',
+    size: '1.6 MB',
+    modified: '昨天',
+    icon: 'file-word',
+    color: '#2F855A',
+    department: '通风防突部',
   },
   {
     id: 3,
-    name: '会议记录.docx',
-    type: 'docx',
-    size: '1.2 MB',
-    modified: '昨天',
-    icon: '📝',
-    color: '#3B82F6',
-    department: '产品部'
-  },
-  {
-    id: 4,
-    name: '照片.jpg',
-    type: 'jpg',
-    size: '5.6 MB',
-    modified: '3天前',
-    icon: '🖼️',
-    color: '#10B981',
-    department: '市场部'
-  },
-  {
-    id: 5,
-    name: '演示视频.mp4',
-    type: 'mp4',
-    size: '45.2 MB',
-    modified: '1周前',
-    icon: '🎬',
-    color: '#EF4444',
-    department: '市场部'
-  },
-  {
-    id: 6,
-    name: '技术文档.md',
-    type: 'md',
-    size: '8.9 MB',
-    modified: '2周前',
-    icon: '💻',
-    color: '#3B82F6',
-    department: '技术部'
-  },
-  {
-    id: 7,
-    name: '代码文件.js',
-    type: 'js',
-    size: '0.8 MB',
-    modified: '1个月前',
-    icon: '💻',
-    color: '#3B82F6',
-    department: '技术部'
-  },
-  {
-    id: 8,
-    name: '市场调研.xlsx',
+    name: '主运输系统隐患排查表.xlsx',
     type: 'xlsx',
-    size: '2.4 MB',
-    modified: '1个月前',
-    icon: '📊',
-    color: '#10B981',
-    department: '市场部'
-  },
-  {
-    id: 9,
-    name: '设计规范.pdf',
-    type: 'pdf',
-    size: '3.2 MB',
-    modified: '2个月前',
-    icon: '📄',
-    color: '#F97316',
-    department: '设计部'
-  },
-  {
-    id: 10,
-    name: '用户需求.docx',
-    type: 'docx',
-    size: '1.5 MB',
-    modified: '2个月前',
-    icon: '📝',
-    color: '#3B82F6',
-    department: '产品部'
+    size: '760 KB',
+    modified: '3天前',
+    icon: 'file-excel',
+    color: '#D97706',
+    department: '机电运输部',
   },
 ];
 
-// 专业分类数据
 export const professions = [
   {
     id: 1,
     name: '生产技术',
-    description: '生产技术管理与工艺优化',
+    description: '采掘作业规程、顶板管理、开掘设计、回采工艺',
     discussions: '2.3k',
     followers: '5.8k',
-    subcategories: ['采煤管理室', '开掘管理室', '洗选技术室', '技术管理室']
+    tags: ['作业规程', '顶板管理', '采掘接续'],
+    subcategories: ['采煤管理室', '开掘管理室', '洗选技术室', '技术管理室'],
   },
   {
     id: 2,
     name: '应急指挥',
-    description: '应急调度与指挥管理',
+    description: '调度指挥、应急预案、灾害响应、值班处置',
     discussions: '1.8k',
     followers: '4.2k',
-    subcategories: ['调度管理室', '应急管理室']
+    tags: ['应急预案', '调度命令', '灾害响应'],
+    subcategories: ['调度管理室', '应急管理室'],
   },
   {
     id: 3,
     name: '机电设备',
-    description: '机电设备与智能化管理',
+    description: '供电、运输、设备完好、智能化系统和检修制度',
     discussions: '1.5k',
     followers: '3.9k',
-    subcategories: ['设备管理室', '资产管理室', '供电管理室', '能源管理室', '运维管理室', '网络管理室', '系统应用室', '智能化管理室', '辅助运输管理室']
+    tags: ['设备完好', '停送电', '智能化'],
+    subcategories: ['设备管理室', '资产管理室', '供电管理室', '能源管理室', '运维管理室', '网络管理室', '系统应用室', '智能化管理室', '辅助运输管理室'],
   },
   {
     id: 4,
     name: '一通三防',
-    description: '通风、瓦斯、防尘、防突管理',
+    description: '通风、瓦斯、抽采、防尘、防火、防突专项管理',
     discussions: '1.2k',
     followers: '3.1k',
-    subcategories: ['通风', '抽采', '防尘灭火', '防突', '瓦斯']
+    tags: ['瓦斯治理', '通风系统', '防突措施'],
+    subcategories: ['通风管理室', '抽采管理室', '防尘灭火室', '防突管理室', '瓦斯检查室'],
   },
   {
     id: 5,
     name: '地测防治水',
-    description: '地质测量与防治水管理',
+    description: '地质说明书、探放水、测量、储量和水害防治',
     discussions: '980',
     followers: '2.7k',
-    subcategories: ['地质管理室', '水文管理室', '测量管理室', '储量管理室']
+    tags: ['探放水', '地质预报', '测量贯通'],
+    subcategories: ['地质管理室', '水文管理室', '测量管理室', '储量管理室'],
   },
   {
     id: 6,
     name: '安全监管',
-    description: '安全监督与管理',
+    description: '安全检查、隐患闭环、岗位责任制、培训考试',
     discussions: '1.6k',
     followers: '4.5k',
-    subcategories: []
-  }
+    tags: ['隐患闭环', '双重预防', '岗位责任'],
+    subcategories: ['安全监察室', '培训考试室', '风险管控室', '标准化管理室'],
+  },
 ];
 
-// 模拟用户最近的文件操作数据
+export const mineRegulationDocuments = [
+  {
+    id: 'doc-001',
+    title: '煤矿安全规程重点条款汇编',
+    owner: '安全监察部',
+    profession: '安全监管',
+    section: '安全监察室',
+    category: '国家规程',
+    version: '2026版',
+    updatedAt: '2026-05-18',
+    status: '已生效',
+    effectiveDate: '2026-01-01',
+    reviewDate: '2026-12-01',
+    issuer: '国家矿山安全监察局',
+    approver: '法规标准委员会',
+    icon: 'book-open-page-variant-outline',
+    color: '#1F6F8B',
+    tags: ['安全规程', '全员必学', '条款索引'],
+    summary: '汇总采掘、通风、机电、运输、防治水等关键条款，支持按岗位和场景快速检索。',
+    versionHistory: [
+      { version: '2026版', date: '2026-05-18', note: '补充智能化开采与重大灾害治理条款索引' },
+      { version: '2022版', date: '2022-01-01', note: '历史版本，仅用于差异追溯' },
+    ],
+  },
+  {
+    id: 'doc-002',
+    title: '综采工作面过地质构造专项安全技术措施模板',
+    owner: '生产技术部',
+    profession: '生产技术',
+    section: '采煤管理室',
+    category: '措施模板',
+    version: 'V3.2',
+    updatedAt: '2026-05-16',
+    status: '已生效',
+    effectiveDate: '2026-03-01',
+    reviewDate: '2026-06-20',
+    issuer: '生产技术部',
+    approver: '总工程师办公室',
+    icon: 'file-document-edit-outline',
+    color: '#2F855A',
+    tags: ['综采', '过断层', '安全措施'],
+    summary: '覆盖风险辨识、支护参数、超前探查、现场确认、审批流和班前贯彻记录。',
+    versionHistory: [
+      { version: 'V3.2', date: '2026-05-16', note: '新增断层揭露前联合确认清单' },
+      { version: 'V3.1', date: '2026-03-01', note: '调整超前支护参数填写项' },
+    ],
+  },
+  {
+    id: 'doc-003',
+    title: '瓦斯抽采达标评判及参数记录标准',
+    owner: '通风防突部',
+    profession: '一通三防',
+    section: '抽采管理室',
+    category: '企业标准',
+    version: 'V2.0',
+    updatedAt: '2026-05-12',
+    status: '已生效',
+    effectiveDate: '2026-04-01',
+    reviewDate: '2026-10-01',
+    issuer: '通风防突部',
+    approver: '通风副总工程师',
+    icon: 'fan',
+    color: '#D97706',
+    tags: ['瓦斯抽采', '达标评判', '记录表'],
+    summary: '规范抽采参数、计量校验、钻孔验收、评判结论和异常处理记录。',
+    versionHistory: [
+      { version: 'V2.0', date: '2026-05-12', note: '统一抽采计量与复核口径' },
+      { version: 'V1.6', date: '2025-09-18', note: '历史版本，仅用于差异追溯' },
+    ],
+  },
+  {
+    id: 'doc-004',
+    title: '井下动火作业审批与现场监护流程',
+    owner: '机电运输部',
+    profession: '机电设备',
+    section: '运维管理室',
+    category: '操作流程',
+    version: 'V1.8',
+    updatedAt: '2026-05-09',
+    status: '已生效',
+    effectiveDate: '2026-02-15',
+    reviewDate: '2026-08-15',
+    issuer: '机电运输部',
+    approver: '安全生产委员会',
+    icon: 'fire-alert',
+    color: '#DC2626',
+    tags: ['动火作业', '审批', '现场监护'],
+    summary: '明确作业申请、瓦斯检查、停电闭锁、消防器材、监护人职责和完工验收。',
+    versionHistory: [
+      { version: 'V1.8', date: '2026-05-09', note: '增加作业结束后复查留痕要求' },
+      { version: 'V1.7', date: '2025-12-06', note: '完善监护人交接流程' },
+    ],
+  },
+  {
+    id: 'doc-005',
+    title: '探放水设计审批及现场验收清单',
+    owner: '地测防治水部',
+    profession: '地测防治水',
+    section: '水文管理室',
+    category: '验收清单',
+    version: 'V2.4',
+    updatedAt: '2026-05-07',
+    status: '已生效',
+    effectiveDate: '2026-03-20',
+    reviewDate: '2026-09-20',
+    issuer: '地测防治水部',
+    approver: '地测副总工程师',
+    icon: 'water-check-outline',
+    color: '#2563EB',
+    tags: ['探放水', '审批', '验收'],
+    summary: '把设计、审批、钻探、放水、效果评价和资料归档拆成可执行检查项。',
+    versionHistory: [
+      { version: 'V2.4', date: '2026-05-07', note: '补充异常出水复核和签认要求' },
+      { version: 'V2.3', date: '2025-11-22', note: '调整现场验收责任岗位' },
+    ],
+  },
+];
+
+export const communityUpdates = [
+  {
+    id: 'up-001',
+    title: '生产技术部更新了“过地质构造专项安全技术措施模板”',
+    department: '采煤管理室',
+    time: '2小时前',
+    color: '#2F855A',
+  },
+  {
+    id: 'up-002',
+    title: '安全监察部发布 5 月岗位必学条款清单',
+    department: '培训考试室',
+    time: '今天 09:20',
+    color: '#1F6F8B',
+  },
+  {
+    id: 'up-003',
+    title: '通风防突部新增瓦斯异常处置案例 3 篇',
+    department: '瓦斯检查室',
+    time: '昨天',
+    color: '#D97706',
+  },
+];
+
+export const agentPrompts = [
+  {
+    id: 'prompt-001',
+    icon: 'clipboard-check-outline',
+    text: '动火作业审批需要准备哪些材料？',
+  },
+  {
+    id: 'prompt-002',
+    icon: 'alert-decagram-outline',
+    text: '瓦斯超限后现场应按什么流程处置？',
+  },
+  {
+    id: 'prompt-003',
+    icon: 'file-find-outline',
+    text: '帮我对比新版和旧版探放水验收清单差异。',
+  },
+  {
+    id: 'prompt-004',
+    icon: 'school-outline',
+    text: '给采煤队班组长生成一份本周学习计划。',
+  },
+];
+
+export const personalKnowledgeSpaces = [
+  {
+    id: 'space-001',
+    name: '采煤岗位',
+    icon: 'pickaxe',
+    color: '#1F6F8B',
+    count: 14,
+    updatedAt: '今天',
+    description: '围绕综采工作面日常生产、过构造、初采末采、顶板管理沉淀个人常用文件和摘录。',
+    nodes: [
+      { title: '过断层现场确认清单', meta: '7 条摘录 · 关联 2 份社区文件' },
+      { title: '顶板风险班前提示卡', meta: '5 条摘录 · 待复习' },
+      { title: '综采作业规程常用条款', meta: '18 条摘录 · 已同步智能体' },
+    ],
+  },
+  {
+    id: 'space-002',
+    name: '安全考试',
+    icon: 'clipboard-text-outline',
+    color: '#2F855A',
+    count: 11,
+    updatedAt: '昨天',
+    description: '按考试题库、错题、法规条文、岗位标准组织复习材料。',
+    nodes: [
+      { title: '煤矿安全规程错题集', meta: '26 道题 · 正确率 78%' },
+      { title: '班组长必会条款', meta: '12 条摘录 · 下次复习明天' },
+      { title: '岗位责任制速记', meta: '6 张卡片 · 已收藏' },
+    ],
+  },
+  {
+    id: 'space-003',
+    name: '隐患闭环',
+    icon: 'shield-check-outline',
+    color: '#D97706',
+    count: 12,
+    updatedAt: '05-18',
+    description: '沉淀隐患排查、整改措施、复查标准和典型问题案例。',
+    nodes: [
+      { title: '重复隐患原因分析模板', meta: '4 个模板 · 可共享' },
+      { title: '机电运输隐患清单', meta: '16 项检查点 · 关联照片' },
+      { title: '整改复查话术与依据', meta: '9 条摘录 · 已同步智能体' },
+    ],
+  },
+];
+
 export const recentFiles = [
-  { id: 1, name: '2023年度财务报表.xlsx', type: 'excel', action: '阅览', date: '2023-12-15' },
-  { id: 2, name: '产品需求文档.pdf', type: 'pdf', action: '阅览', date: '2023-12-14' },
+  { id: 1, name: '煤矿安全规程重点条款汇编.pdf', type: 'pdf', action: '阅览', date: '2026-05-18' },
+  { id: 2, name: '综采工作面过构造专项措施.docx', type: 'word', action: '收藏', date: '2026-05-16' },
 ];
 
 export const uploadedFiles = [
-  { id: 1, name: '项目进度报告.docx', type: 'word', date: '2023-12-10' },
-  { id: 2, name: '会议记录.txt', type: 'text', date: '2023-12-08' },
+  { id: 1, name: '采煤班前风险提示卡.docx', type: 'word', date: '2026-05-17' },
+  { id: 2, name: '隐患闭环整改案例.xlsx', type: 'excel', date: '2026-05-15' },
 ];
 
 export const favoriteFiles = [
-  { id: 1, name: '公司规章制度.pdf', type: 'pdf', date: '2023-11-20' },
-  { id: 2, name: '季度销售数据.xlsx', type: 'excel', date: '2023-11-15' },
+  { id: 1, name: '井下动火作业审批流程.pdf', type: 'pdf', date: '2026-05-12' },
+  { id: 2, name: '探放水设计验收清单.xlsx', type: 'excel', date: '2026-05-10' },
 ];

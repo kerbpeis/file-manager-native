@@ -1,8 +1,9 @@
 import React, { useRef } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, Dimensions, Animated } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, Animated } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { colors, typography, borderRadius, shadows, spacing } from '../constants/theme';
 
-const ProfessionCard = ({ profession, onPress }) => {
+const ProfessionCard = ({ profession, onPress, wrapperStyle, manageHint }) => {
   const scaleAnim = useRef(new Animated.Value(1)).current;
 
   // 根据专业名称映射图标
@@ -20,15 +21,7 @@ const ProfessionCard = ({ profession, onPress }) => {
 
   // 获取专业对应的颜色
   const getColorForProfession = (name) => {
-    const colorMap = {
-      '生产技术': '#3B82F6',
-      '应急指挥': '#EF4444',
-      '机电设备': '#10B981',
-      '一通三防': '#F59E0B',
-      '地测防治水': '#8B5CF6',
-      '安全监管': '#EC4899'
-    };
-    return colorMap[name] || '#3B82F6';
+    return colors.professions[name] || colors.primary;
   };
 
   // 处理按压缩放动画
@@ -49,7 +42,7 @@ const ProfessionCard = ({ profession, onPress }) => {
   const iconColor = getColorForProfession(profession.name);
 
   return (
-    <View style={styles.professionCardWrapper}>
+    <View style={[styles.professionCardWrapper, wrapperStyle]}>
       <Animated.View style={{ transform: [{ scale: scaleAnim }], width: '100%' }}>
         <TouchableOpacity
           style={styles.professionCard}
@@ -57,20 +50,31 @@ const ProfessionCard = ({ profession, onPress }) => {
           onPressIn={handlePressIn}
           onPressOut={handlePressOut}
           activeOpacity={1}
+          accessibilityRole="button"
+          accessibilityLabel={`${profession.name}，${(profession.subcategories || []).length} 个科室${manageHint ? `，${manageHint}` : ''}`}
         >
           <View style={[styles.iconContainer, { backgroundColor: iconColor + '15' }]}>
             <MaterialCommunityIcons
               name={getIconForProfession(profession.name)}
-              size={44}
+              size={30}
               color={iconColor}
             />
           </View>
-          <Text style={[styles.professionName, { color: '#374151' }]} numberOfLines={1}>
+          <Text style={styles.professionName} numberOfLines={1}>
             {profession.name}
           </Text>
-          <Text style={styles.professionCount} numberOfLines={1}>
-            {profession.subcategories?.length || 0} 个科室
-          </Text>
+          <View style={styles.professionMetaRow}>
+            <Text style={styles.professionMeta} numberOfLines={1}>
+              {(profession.subcategories || []).length} 个科室
+            </Text>
+            <MaterialCommunityIcons name="arrow-right" size={14} color="#667085" />
+          </View>
+          {manageHint ? (
+            <View style={styles.manageHint}>
+              <MaterialCommunityIcons name="shield-edit-outline" size={12} color={colors.primary} />
+              <Text style={styles.manageHintText} numberOfLines={1}>{manageHint}</Text>
+            </View>
+          ) : null}
         </TouchableOpacity>
       </Animated.View>
     </View>
@@ -79,24 +83,24 @@ const ProfessionCard = ({ profession, onPress }) => {
 
 const styles = StyleSheet.create({
   professionCardWrapper: {
-    width: '31%',
-    marginBottom: 14,
+    width: '48%',
+    marginBottom: 12,
   },
   professionCard: {
-    backgroundColor: '#FFFFFF',
+    minHeight: 108,
+    backgroundColor: colors.surface,
     padding: 14,
-    borderRadius: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 3,
+    borderRadius: borderRadius.card,
+    borderWidth: 1,
+    borderColor: colors.border,
     alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.light,
   },
   iconContainer: {
-    width: 64,
-    height: 64,
-    borderRadius: 18,
+    width: 42,
+    height: 42,
+    borderRadius: borderRadius.button,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 10,
@@ -105,12 +109,34 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     textAlign: 'center',
-    marginBottom: 4,
+    color: colors.text,
   },
-  professionCount: {
+  professionMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 5,
+  },
+  professionMeta: {
+    color: colors.textSecondary,
     fontSize: 11,
-    color: '#9CA3AF',
-    textAlign: 'center',
+    fontWeight: '500',
+    marginRight: 4,
+  },
+  manageHint: {
+    minHeight: 24,
+    maxWidth: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+    paddingHorizontal: 8,
+    borderRadius: borderRadius.small,
+    backgroundColor: colors.primarySoft,
+  },
+  manageHintText: {
+    marginLeft: 4,
+    color: colors.primary,
+    fontSize: typography.fontSize.tiny,
+    fontWeight: typography.fontWeight.extrabold,
   },
 });
 

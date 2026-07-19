@@ -13,39 +13,60 @@ import {
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
-// 导入模拟数据
-import { posts, categories } from '../data/socialData';
+import { forumPosts as initialForumPosts, categories, users } from '../data/socialData';
+// 导入知识图谱组件
+import KnowledgeUniverseV4 from './KnowledgeUniverseV4';
 
 export default function SocialPage({ onBack, onPostPress }) {
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [showPostModal, setShowPostModal] = useState(false);
+  const [forumPosts, setForumPosts] = useState(initialForumPosts);
   const [newPost, setNewPost] = useState({
     title: '',
     content: '',
-    category: 'question',
+    category: categories[0]?.id || 'tech',
     tags: ''
   });
-  const [filteredPosts, setFilteredPosts] = useState(posts);
+  const [filteredPosts, setFilteredPosts] = useState(initialForumPosts);
+  // 添加状态来控制显示知识图谱还是帖子列表
+  const [showKnowledgeGraph, setShowKnowledgeGraph] = useState(true);
   
   // 根据分类筛选帖子
   useEffect(() => {
     if (selectedCategory === 'all') {
-      setFilteredPosts(posts);
+      setFilteredPosts(forumPosts);
     } else {
-      setFilteredPosts(posts.filter(post => post.category === selectedCategory));
+      setFilteredPosts(forumPosts.filter(post => post.category === selectedCategory));
     }
-  }, [selectedCategory]);
+  }, [forumPosts, selectedCategory]);
   
   // 处理发帖
   const handlePost = useCallback(() => {
     if (newPost.title.trim() && newPost.content.trim()) {
-      // 这里可以添加发帖逻辑
-      console.log('发布新帖:', newPost);
+      const category = categories.find((item) => item.id === newPost.category) || categories[0];
+      const now = new Date().toISOString();
+      const createdPost = {
+        id: `post-${Date.now()}`,
+        title: newPost.title.trim(),
+        content: newPost.content.trim(),
+        author: users[0],
+        category: category.id,
+        categoryName: category.name,
+        categoryIcon: category.icon,
+        categoryColor: category.color,
+        tags: newPost.tags.split(/\s+/).map((tag) => tag.trim()).filter(Boolean),
+        createdAt: now,
+        updatedAt: now,
+        likes: 0,
+        comments: [],
+        status: 'active',
+      };
+      setForumPosts((current) => [createdPost, ...current]);
       setShowPostModal(false);
       setNewPost({
         title: '',
         content: '',
-        category: 'question',
+        category: categories[0]?.id || 'tech',
         tags: ''
       });
     }
@@ -64,117 +85,135 @@ export default function SocialPage({ onBack, onPostPress }) {
           <MaterialCommunityIcons name="arrow-left" size={24} color="#111827" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>社区论坛</Text>
-        <View style={styles.headerRight} />
+        <TouchableOpacity 
+          style={styles.headerRight} 
+          onPress={() => setShowKnowledgeGraph(!showKnowledgeGraph)}
+        >
+          <MaterialCommunityIcons 
+            name={showKnowledgeGraph ? "format-list-bulleted" : "projector-screen"} 
+            size={24} 
+            color="#111827" 
+          />
+        </TouchableOpacity>
       </View>
       
-      {/* 分类筛选栏 */}
-      <ScrollView 
-        horizontal 
-        showsHorizontalScrollIndicator={false}
-        style={styles.categoryContainer}
-        contentContainerStyle={styles.categoryContent}
-      >
-        {[
-          { id: 'all', name: '全部', icon: 'format-list-bulleted' },
-          ...categories
-        ].map((category) => (
-          <TouchableOpacity
-            key={category.id}
-            style={[
-              styles.categoryItem,
-              selectedCategory === category.id && styles.categoryItemActive
-            ]}
-            onPress={() => handleCategorySelect(category.id)}
-            activeOpacity={0.7}
+      {/* 知识图谱视图 */}
+      {showKnowledgeGraph ? (
+        <KnowledgeUniverseV4 
+          onBack={() => setShowKnowledgeGraph(false)}
+        />
+      ) : (
+        <>
+          {/* 分类筛选栏 */}
+          <ScrollView 
+            horizontal 
+            showsHorizontalScrollIndicator={false}
+            style={styles.categoryContainer}
+            contentContainerStyle={styles.categoryContent}
           >
-            <MaterialCommunityIcons 
-              name={category.icon} 
-              size={20} 
-              color={selectedCategory === category.id ? '#3B82F6' : '#6B7280'} 
-            />
-            <Text 
-              style={[
-                styles.categoryText,
-                selectedCategory === category.id && styles.categoryTextActive
-              ]}
-            >
-              {category.name}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-      
-      {/* 帖子列表 */}
-      <ScrollView 
-        style={styles.postsContainer}
-        showsVerticalScrollIndicator={false}
-      >
-        {filteredPosts.map((post) => (
-          <TouchableOpacity 
-            key={post.id} 
-            style={styles.postCard}
-            onPress={() => onPostPress && onPostPress(post.id)}
-            activeOpacity={0.9}
+            {[
+              { id: 'all', name: '全部', icon: 'format-list-bulleted' },
+              ...categories
+            ].map((category) => (
+              <TouchableOpacity
+                key={category.id}
+                style={[
+                  styles.categoryItem,
+                  selectedCategory === category.id && styles.categoryItemActive
+                ]}
+                onPress={() => handleCategorySelect(category.id)}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons 
+                  name={category.icon} 
+                  size={20} 
+                  color={selectedCategory === category.id ? '#3B82F6' : '#6B7280'} 
+                />
+                <Text 
+                  style={[
+                    styles.categoryText,
+                    selectedCategory === category.id && styles.categoryTextActive
+                  ]}
+                >
+                  {category.name}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+          
+          {/* 帖子列表 */}
+          <ScrollView 
+            style={styles.postsContainer}
+            showsVerticalScrollIndicator={false}
           >
-            {/* 帖子头部 */}
-            <View style={styles.postHeader}>
-              <View style={styles.postAuthor}>
-                <View style={[styles.avatar, { backgroundColor: post.author.avatarColor }]}>
-                  <Text style={styles.avatarText}>{post.author.name.charAt(0)}</Text>
-                </View>
-                <View style={styles.authorInfo}>
-                  <Text style={styles.authorName}>{post.author.name}</Text>
-                  <Text style={styles.postTime}>{post.createdAt}</Text>
-                </View>
-              </View>
-              <View style={[styles.categoryBadge, { backgroundColor: post.categoryColor }]}>
-                <MaterialCommunityIcons name={post.categoryIcon} size={14} color="white" />
-                <Text style={styles.categoryBadgeText}>{post.categoryName}</Text>
-              </View>
-            </View>
-            
-            {/* 帖子内容 */}
-            <Text style={styles.postTitle}>{post.title}</Text>
-            <Text style={styles.postContent} numberOfLines={3}>{post.content}</Text>
-            
-            {/* 帖子标签 */}
-            {post.tags.length > 0 && (
-              <View style={styles.postTags}>
-                {post.tags.map((tag, index) => (
-                  <View key={index} style={styles.tag}>
-                    <Text style={styles.tagText}>#{tag}</Text>
+            {filteredPosts && filteredPosts.length > 0 && filteredPosts.map((post) => (
+              <TouchableOpacity 
+                key={post.id} 
+                style={styles.postCard}
+                onPress={() => onPostPress && onPostPress(post.id)}
+                activeOpacity={0.9}
+              >
+                {/* 帖子头部 */}
+                <View style={styles.postHeader}>
+                  <View style={styles.postAuthor}>
+                    <View style={[styles.avatar, { backgroundColor: post.author.avatarColor }]}>
+                      <Text style={styles.avatarText}>{post.author.name.charAt(0)}</Text>
+                    </View>
+                    <View style={styles.authorInfo}>
+                      <Text style={styles.authorName}>{post.author.name}</Text>
+                      <Text style={styles.postTime}>{post.createdAt}</Text>
+                    </View>
                   </View>
-                ))}
-              </View>
-            )}
-            
-            {/* 帖子底部 */}
-            <View style={styles.postFooter}>
-              <TouchableOpacity style={styles.postAction} activeOpacity={0.7}>
-                <MaterialCommunityIcons name="message-text-outline" size={20} color="#6B7280" />
-                <Text style={styles.postActionText}>{post.comments.length}</Text>
+                  <View style={[styles.categoryBadge, { backgroundColor: post.categoryColor }]}>
+                    <MaterialCommunityIcons name={post.categoryIcon} size={14} color="white" />
+                    <Text style={styles.categoryBadgeText}>{post.categoryName}</Text>
+                  </View>
+                </View>
+                
+                {/* 帖子内容 */}
+                <Text style={styles.postTitle}>{post.title}</Text>
+                <Text style={styles.postContent} numberOfLines={3}>{post.content}</Text>
+                
+                {/* 帖子标签 */}
+                {post.tags.length > 0 && (
+                  <View style={styles.postTags}>
+                    {post.tags.map((tag, index) => (
+                      <View key={index} style={styles.tag}>
+                        <Text style={styles.tagText}>#{tag}</Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+                
+                {/* 帖子底部 */}
+                <View style={styles.postFooter}>
+                  <TouchableOpacity style={styles.postAction} activeOpacity={0.7}>
+                    <MaterialCommunityIcons name="message-text-outline" size={20} color="#6B7280" />
+                    <Text style={styles.postActionText}>{post.comments.length}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.postAction} activeOpacity={0.7}>
+                    <MaterialCommunityIcons name="thumb-up-outline" size={20} color="#6B7280" />
+                    <Text style={styles.postActionText}>{post.likes}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.postAction} activeOpacity={0.7}>
+                    <MaterialCommunityIcons name="share-outline" size={20} color="#6B7280" />
+                    <Text style={styles.postActionText}>分享</Text>
+                  </TouchableOpacity>
+                </View>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.postAction} activeOpacity={0.7}>
-                <MaterialCommunityIcons name="thumb-up-outline" size={20} color="#6B7280" />
-                <Text style={styles.postActionText}>{post.likes}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.postAction} activeOpacity={0.7}>
-                <MaterialCommunityIcons name="share-outline" size={20} color="#6B7280" />
-                <Text style={styles.postActionText}>分享</Text>
-              </TouchableOpacity>
-            </View>
+            ))}
+          </ScrollView>
+          
+          {/* 发帖按钮 */}
+          <TouchableOpacity 
+            style={styles.fab} 
+            onPress={() => setShowPostModal(true)}
+            activeOpacity={0.8}
+          >
+            <MaterialCommunityIcons name="pencil" size={24} color="white" />
           </TouchableOpacity>
-        ))}
-      </ScrollView>
-      
-      {/* 发帖按钮 */}
-      <TouchableOpacity 
-        style={styles.fab} 
-        onPress={() => setShowPostModal(true)}
-        activeOpacity={0.8}
-      >
-        <MaterialCommunityIcons name="pencil" size={24} color="white" />
-      </TouchableOpacity>
+        </>
+      )}
       
       {/* 发帖模态框 */}
       <Modal
@@ -224,7 +263,7 @@ export default function SocialPage({ onBack, onPostPress }) {
                 {/* 分类选择 */}
                 <Text style={styles.label}>分类</Text>
                 <View style={styles.categorySelect}>
-                  {categories.map((category) => (
+                  {categories && categories.length > 0 && categories.map((category) => (
                     <TouchableOpacity
                       key={category.id}
                       style={[

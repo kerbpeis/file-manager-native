@@ -1,5 +1,6 @@
 import React, { memo } from 'react';
 import { StyleSheet, Text, View, TextInput } from 'react-native';
+import { colors, typography, borderRadius, spacing } from '../constants/theme';
 
 const SearchBar = ({ value, onChangeText, placeholder = '搜索' }) => {
   return (
@@ -8,7 +9,7 @@ const SearchBar = ({ value, onChangeText, placeholder = '搜索' }) => {
       <TextInput
         style={styles.searchBar}
         placeholder={placeholder}
-        placeholderTextColor="#9CA3AF"
+        placeholderTextColor={colors.subtext}
         value={value}
         onChangeText={onChangeText}
         autoCapitalize="none"
@@ -22,22 +23,22 @@ const styles = StyleSheet.create({
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
-    paddingHorizontal: 15,
-    marginBottom: 20,
+    backgroundColor: colors.inputBackground,
+    borderRadius: borderRadius.input,
+    paddingHorizontal: spacing.medium,
+    marginBottom: spacing.large,
     width: '100%',
   },
   searchIcon: {
-    fontSize: 20,
-    color: '#9CA3AF',
-    marginRight: 10,
+    fontSize: typography.fontSize.subtitle,
+    color: colors.subtext,
+    marginRight: spacing.small,
   },
   searchBar: {
     flex: 1,
-    paddingVertical: 12,
-    fontSize: 16,
-    color: '#1F2937',
+    paddingVertical: spacing.small,
+    fontSize: typography.fontSize.body,
+    color: colors.text,
   },
 });
 

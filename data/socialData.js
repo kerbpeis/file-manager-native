@@ -1,11 +1,12 @@
-// 社交互动功能模拟数据
+// 社交互动功能本地示例数据
 
-// 模拟用户数据
+// 用户数据
 export const users = [
   {
     id: 'user1',
     name: '张三',
     avatar: 'https://via.placeholder.com/40',
+    avatarColor: '#3B82F6',
     department: '生产技术部',
     position: '工程师'
   },
@@ -13,6 +14,7 @@ export const users = [
     id: 'user2',
     name: '李四',
     avatar: 'https://via.placeholder.com/40',
+    avatarColor: '#10B981',
     department: '技术部',
     position: '技术员'
   },
@@ -20,6 +22,7 @@ export const users = [
     id: 'user3',
     name: '王五',
     avatar: 'https://via.placeholder.com/40',
+    avatarColor: '#F59E0B',
     department: '机电设备部',
     position: '主管'
   },
@@ -27,12 +30,13 @@ export const users = [
     id: 'user4',
     name: '赵六',
     avatar: 'https://via.placeholder.com/40',
+    avatarColor: '#EF4444',
     department: '安全监管部',
     position: '安全员'
   }
 ];
 
-// 模拟帖子分类
+// 帖子分类
 export const postCategories = [
   { id: 'tech', name: '技术问题' },
   { id: 'experience', name: '经验分享' },
@@ -41,7 +45,21 @@ export const postCategories = [
   { id: 'news', name: '行业动态' }
 ];
 
-// 模拟帖子数据
+const categoryPresentation = {
+  tech: { icon: 'tools', color: '#3B82F6' },
+  experience: { icon: 'lightbulb-on-outline', color: '#10B981' },
+  discussion: { icon: 'forum-outline', color: '#8B5CF6' },
+  help: { icon: 'help-circle-outline', color: '#F59E0B' },
+  news: { icon: 'newspaper-variant-outline', color: '#EF4444' },
+};
+
+export const categories = postCategories.map((category) => ({
+  ...category,
+  icon: categoryPresentation[category.id]?.icon || 'tag-outline',
+  color: categoryPresentation[category.id]?.color || '#6B7280',
+}));
+
+// 帖子数据
 export const posts = [
   {
     id: 'post1',
@@ -110,7 +128,7 @@ export const posts = [
   }
 ];
 
-// 模拟回复数据
+// 回复数据
 export const comments = [
   {
     id: 'comment1',
@@ -177,3 +195,40 @@ export const comments = [
     likes: 4
   }
 ];
+
+const getCategoryId = (category) => (typeof category === 'string' ? category : category?.id);
+
+const getCategoryMeta = (category) => (
+  categories.find((item) => item.id === getCategoryId(category)) || categories[0]
+);
+
+const getPostComments = (postId, fallbackCount = 0) => {
+  const matched = comments.filter((comment) => comment.postId === postId);
+  if (matched.length) return matched;
+  return Array.from({ length: Number(fallbackCount) || 0 }, (_, index) => ({
+    id: `${postId}-placeholder-${index + 1}`,
+    postId,
+    author: users[index % users.length],
+    content: '该评论来自旧版计数数据，暂无完整内容。',
+    createdAt: '',
+    likes: 0,
+    placeholder: true,
+  }));
+};
+
+export const buildForumPost = (post) => {
+  const category = getCategoryMeta(post.category);
+  const postComments = Array.isArray(post.comments)
+    ? post.comments
+    : getPostComments(post.id, post.comments);
+  return {
+    ...post,
+    category: category.id,
+    categoryName: category.name,
+    categoryIcon: category.icon,
+    categoryColor: category.color,
+    comments: postComments,
+  };
+};
+
+export const forumPosts = posts.map(buildForumPost);

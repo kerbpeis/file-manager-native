@@ -5,6 +5,11 @@
 
 import { Linking } from 'react-native';
 
+const FILE_PREVIEW_DEBUG = typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_DEBUG_FILE_PREVIEW === '1';
+const debugLog = (...args) => {
+  if (FILE_PREVIEW_DEBUG) console.log(...args);
+};
+
 // 可预览的图片格式（含 SVG）
 const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg'];
 
@@ -346,12 +351,12 @@ export const showOfficePreview = (file) => {
     
     // 如果Office Online失败，尝试Google Docs
     iframe.onerror = () => {
-      console.log('Office Online预览失败，尝试Google Docs Viewer');
+      debugLog('Office Online预览失败，尝试Google Docs Viewer');
       iframe.src = googleDocsUrl;
       
       // 如果Google Docs也失败，则显示错误回退
       iframe.onerror = () => {
-        console.log('Google Docs Viewer也失败');
+        debugLog('Google Docs Viewer也失败');
         content.innerHTML = `
           <div style="text-align:center;color:white;max-width:500px;">
             <div style="font-size:48px;margin-bottom:20px;">⚠️</div>

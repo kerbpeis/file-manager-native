@@ -11,8 +11,7 @@ import {
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
-// 导入模拟数据
-import { posts } from '../data/socialData';
+import { forumPosts, users } from '../data/socialData';
 
 export default function PostDetailPage({ postId, onBack }) {
   const [comment, setComment] = useState('');
@@ -20,7 +19,7 @@ export default function PostDetailPage({ postId, onBack }) {
   
   // 查找帖子数据
   React.useEffect(() => {
-    const foundPost = posts.find(p => p.id === postId);
+    const foundPost = forumPosts.find(p => p.id === postId);
     if (foundPost) {
       setPost(foundPost);
     }
@@ -29,8 +28,18 @@ export default function PostDetailPage({ postId, onBack }) {
   // 处理评论提交
   const handleComment = useCallback(() => {
     if (comment.trim() && post) {
-      // 这里可以添加评论逻辑
-      console.log('提交评论:', comment);
+      const now = new Date().toISOString();
+      const nextComment = {
+        id: `comment-${Date.now()}`,
+        postId: post.id,
+        author: users[0],
+        content: comment.trim(),
+        createdAt: now,
+        likes: 0,
+      };
+      setPost((current) => current
+        ? { ...current, comments: [...(current.comments || []), nextComment] }
+        : current);
       setComment('');
     }
   }, [comment, post]);

@@ -1,3462 +1,2498 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Animated, Alert, Platform, TextInput } from 'react-native';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View, ScrollView, TouchableOpacity, Alert, Platform, TextInput, BackHandler, useWindowDimensions, Modal, Animated, PanResponder, KeyboardAvoidingView, Keyboard, Pressable } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, typography, spacing, borderRadius, shadows } from '../constants/theme';
-import Mammoth from 'mammoth'; // Word 解析库
-import XLSX from 'xlsx'; // Excel 解析库
+import JSZip from 'jszip';
+import Mammoth from 'mammoth';
+import XLSX from 'xlsx';
 import StorageManager from '../utils/StorageManager';
-import InfoGraphicView from './InfoGraphicView'; // ← 添加这行
+import InfoGraphicView from './InfoGraphicView';
+import {
+  createSectionKnowledgePoint,
+  deleteSectionKnowledgePoint,
+  getDefaultSectionKnowledgePoints,
+  loadSectionKnowledgePoints,
+  saveSectionKnowledgePoints,
+  updateSectionKnowledgePoint,
+} from '../services/SectionKnowledgeService';
+import {
+  FileAPI,
+  getAuthToken,
+  isApiConfigured,
+} from '../services/api';
+import {
+  favoriteSectionGroupToPrivateKnowledge,
+  unfavoriteSectionGroupFromPrivateKnowledge,
+} from '../services/PrivateKnowledgeService';
 
-// 条件导入 AsyncStorage，只在非 web 平台使用
 let AsyncStorage;
 if (Platform.OS !== 'web') {
-  try {
-    // 尝试导入AsyncStorage（不使用.default，因为在React Native中可能不是默认导出）
-    const AsyncStorageModule = require('@react-native-async-storage/async-storage');
-    AsyncStorage = AsyncStorageModule.default || AsyncStorageModule;
-  } catch (error) {
-    console.warn('AsyncStorage 未安装，仅在 web 平台运行');
-  }
+  try { const m = require('@react-native-async-storage/async-storage'); AsyncStorage = m.default || m; } catch (e) {}
 }
 
-const SectionRoomPage = ({ profession, department, userDepartment, userSection, onBack, onKnowledgePointPress, onUpdateKnowledgePoint }) => {
-  // 动画值
-  const headerOpacity = useRef(new Animated.Value(0)).current;
-  const headerTranslateY = useRef(new Animated.Value(20)).current;
-  const actionsOpacity = useRef(new Animated.Value(0)).current;
-  const actionsTranslateY = useRef(new Animated.Value(20)).current;
-  const filesOpacity = useRef(new Animated.Value(1)).current; // 临时改为 1，测试是否能显示
-  const filesTranslateY = useRef(new Animated.Value(20)).current;
-  const activityOpacity = useRef(new Animated.Value(0)).current;
-  const activityTranslateY = useRef(new Animated.Value(20)).current;
-  const scaleAnim = useRef(new Animated.Value(1)).current;
-  
+// ---- Category meta ----
+const CATEGORY_META = {
+  '设备':   { icon: 'wrench-outline',            color: '#D97706' },
+  '工艺':   { icon: 'sitemap-outline',           color: '#2F855A' },
+  '质量':   { icon: 'check-circle-outline',      color: '#1F6F8B' },
+  '应急':   { icon: 'alert-circle-outline',      color: '#DC2626' },
+  '技术':   { icon: 'cog-outline',               color: '#2563EB' },
+  '安全':   { icon: 'shield-check-outline',      color: '#7C3AED' },
+  '导入资料': { icon: 'folder-upload-outline',   color: '#0891B2' },
+  '未分类': { icon: 'folder-outline',            color: colors.textSecondary },
+};
+const ALL_META = { icon: 'view-grid-outline', color: colors.primary };
+const getCatMeta = (cat) => cat === '全部' ? ALL_META : (CATEGORY_META[cat] || { icon: 'folder-outline', color: colors.textSecondary });
+const SYSTEM_CATEGORY = '未分类';
+const CATEGORY_COLOR_OPTIONS = ['#2F855A', '#1F6F8B', '#D97706', '#7C3AED', '#DC2626', '#0891B2', '#2563EB', '#64748B'];
+const CATEGORY_ICON_OPTIONS = ['folder-outline', 'wrench-outline', 'sitemap-outline', 'check-circle-outline', 'alert-circle-outline', 'shield-check-outline', 'cog-outline', 'folder-upload-outline'];
+const normalizeText = (value, fallback = '') => String(value || fallback).trim();
+const makeCategoryConfig = (name, index = 0, seed = {}) => {
+  const key = normalizeText(name, SYSTEM_CATEGORY) || SYSTEM_CATEGORY;
+  const meta = getCatMeta(key);
+  const system = Boolean(seed.system || key === SYSTEM_CATEGORY);
+  return {
+    name: key,
+    label: normalizeText(seed.label || seed.displayName || seed.title || key, key),
+    icon: seed.icon || meta.icon || CATEGORY_ICON_OPTIONS[index % CATEGORY_ICON_OPTIONS.length],
+    color: seed.color || meta.color || CATEGORY_COLOR_OPTIONS[index % CATEGORY_COLOR_OPTIONS.length],
+    system,
+  };
+};
+const buildCategoryConfig = (points = [], stored = []) => {
+  const byName = new Map();
+  const orderedNames = [];
+  const push = (rawName, seed = {}) => {
+    const name = normalizeText(rawName, SYSTEM_CATEGORY) || SYSTEM_CATEGORY;
+    if (!name) return;
+    if (!byName.has(name)) orderedNames.push(name);
+    byName.set(name, { ...(byName.get(name) || {}), ...seed, name });
+  };
+  (Array.isArray(stored) ? stored : []).forEach((item) => push(item?.name || item?.category || item?.label, item));
+  (Array.isArray(points) ? points : []).forEach((point) => push(point?.category || SYSTEM_CATEGORY));
+  push(SYSTEM_CATEGORY, { system: true, ...getCatMeta(SYSTEM_CATEGORY) });
+  return orderedNames.map((name, index) => makeCategoryConfig(name, index, byName.get(name)));
+};
+const sameCategoryConfig = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
+const splitTags = (value) => String(value || '').split(/[，,]/).map((item) => item.trim()).filter(Boolean);
+const canUseRemoteFiles = () => isApiConfigured() && Boolean(getAuthToken());
+const getRemoteSearchFilePointId = (file) => String(
+  file?.knowledgePoint?.id
+  || file?.knowledgePoint?._id
+  || file?.knowledgePointId
+  || ''
+);
+const normalizeRemoteSearchFile = (file) => ({
+  ...file,
+  id: String(file?.id || file?._id || ''),
+  name: file?.name || file?.originalName || '未命名文件',
+  type: file?.mimeType || file?.extension || file?.type || 'file',
+  size: Number(file?.size || 0),
+  date: file?.updatedAt || file?.createdAt || new Date().toISOString(),
+  uploadDate: file?.createdAt || file?.updatedAt,
+  remote: true,
+});
 
+// ---- Helpers ----
+const formatFileSize = (bytes) => {
+  if (bytes < 1024) return bytes + 'B';
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + 'KB';
+  return (bytes / 1048576).toFixed(1) + 'MB';
+};
+const getFileDisplayName = (name) => String(name || '未命名资料').replace(/\.[^.]+$/, '');
+const getPointFileCount = (point) => { const c = Number(point?.fileCount ?? point?.files?.length ?? 0); return Number.isFinite(c) ? c : 0; };
+const getFilesForPoint = (point, today) => {
+  if (Array.isArray(point.files) && point.files.length > 0) return point.files;
+  const n = Math.max(1, Math.min(getPointFileCount(point) || 3, 4));
+  return Array.from({ length: n }).map((_, i) => ({ id: `${point.id}-ph-${i}`, name: `${point.name}资料 ${i+1}`, type: i%2===0?'pdf':'document', size: i%2===0?'2.4MB':'1.2MB', date: point.updatedAt || today }));
+};
+const sanitizePkg = (v, fb='未命名') => { const c = String(v||fb).replace(/[\\/:*?"<>|]/g,'-').replace(/\s+/g,' ').trim(); return c||fb; };
 
-  // 搜索框 focus 状态
-  const [searchFocused, setSearchFocused] = useState(false);
-  // 搜索框展开状态
+const SectionRoomPage = ({ profession, department, userDepartment, userSection, canManageFiles, sectionCapabilities, launchIntent, onBack, onKnowledgePointPress, onUpdateKnowledgePoint }) => {
+  const { width: vw } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  // 使用容器实际宽度判断，避免窗口非最大化时错误触发移动端布局
+  const [containerWidth, setContainerWidth] = useState(vw);
+  const today = new Date().toISOString().split('T')[0];
+  const profName = typeof profession === 'string' ? profession : profession?.name;
+  const sectName = typeof department === 'string' ? department : department?.name;
+  // 自适应书签栏：窄屏只显图标+角标，宽屏显完整文字
+  const bookmarkW = containerWidth < 400 ? 80 : containerWidth < 600 ? 84 : 92;
+  const showBookmarkLabel = containerWidth >= 500;
+
+  // ---- Core state ----
+  const defaultData = useMemo(() => getDefaultSectionKnowledgePoints({ profession: profName, section: sectName, today }), [profName, sectName, today]);
+  const [knowledgePoints, setKnowledgePoints] = useState(defaultData);
+  const [isLoading, setIsLoading] = useState(false);
+  const [sectionLoadError, setSectionLoadError] = useState('');
   const [searchExpanded, setSearchExpanded] = useState(false);
-
-  // 搜索状态
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchKeyword, setSearchKeyword] = useState(''); // 实际用于过滤的关键词
-  
-  // 排序状态
-  const [sortBy, setSortBy] = useState('name'); // name, files, recent
-  const [sortOrder, setSortOrder] = useState('asc'); // asc, desc
-  // 选中的工具按钮
-const [selectedTool, setSelectedTool] = useState(null);
-
-// 可视化模式状态 ← 添加这行
-const [showVisualization, setShowVisualization] = useState(false);
-  
-  //批量选择状态
-  const [selectedPoints, setSelectedPoints] = useState([]);
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [remoteSearchRetryKey, setRemoteSearchRetryKey] = useState(0);
+  const [remoteFileSearch, setRemoteFileSearch] = useState({
+    loading: false,
+    error: '',
+    query: '',
+    files: [],
+  });
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [sortBy, setSortBy] = useState('name');
+  const [sortOrder, setSortOrder] = useState('asc');
+  const [showManageMenu, setShowManageMenu] = useState(false);
+  const [selectedTool, setSelectedTool] = useState(null);
   const [isBatchMode, setIsBatchMode] = useState(false);
-  
-  // 显示删除悬浮按钮
-  const [showDeleteButton, setShowDeleteButton] = useState(false);
-  
-  // 单个知识点选择状态（用于重命名）
-  const [selectedKnowledgePoint, setSelectedKnowledgePoint] = useState(null);
-  
-  // 标签编辑模态框状态
+  const [selectedPoints, setSelectedPoints] = useState([]);
+  const [showVisualization, setShowVisualization] = useState(false);
+  const [mainScrollEnabled, setMainScrollEnabled] = useState(true);
+
+  // Bookmark state — 滚动即选
+  const [activeCategory, setActiveCategory] = useState(null); // 当前书签；搜索时保留但不参与筛选
+  const [activeBookmarkIndex, setActiveBookmarkIndex] = useState(0);
+  const bookmarkScrollY = useRef(new Animated.Value(0)).current;
+  const bookmarkPanStartY = useRef(0);
+  const bookmarkSnapPulse = useRef(new Animated.Value(0)).current;
+  const wheelNudgeAnim = useRef(new Animated.Value(0)).current;
+  const wheelIndicatorOpacity = useRef(new Animated.Value(0)).current;
+  const wheelIndicatorGuideY = useRef(new Animated.Value(0)).current;
+  const [wheelEdgeState, setWheelEdgeState] = useState('normal');
+  const wheelIndicatorHideTimer = useRef(null);
+  const wheelIndicatorGuideAnim = useRef(null);
+  const isBookmarkDraggingRef = useRef(false);
+  const wheelEdgeStateRef = useRef('normal');
+  const hasNudgedWheel = useRef(false);
+  const bookmarkLongPressTimer = useRef(null);
+  const bookmarkLongPressTriggered = useRef(false);
+
+  const BK_H = 64;
+  // 根据滚动位置算出在选中区域（顶部）的书签索引
+  const getSelectedIndex = (scrollY) => {
+    return Math.round(scrollY / BK_H);
+  };
+
+  // Import/Export state
+  const [showImportExportModal, setShowImportExportModal] = useState(false);
+  const [importExportMode, setImportExportMode] = useState('import');
+  const [importStatus, setImportStatus] = useState(null);
+  const [exportStatus, setExportStatus] = useState(null);
+  const [importProgress, setImportProgress] = useState(0);
+  const [exportProgress, setExportProgress] = useState(0);
+  const [exportResult, setExportResult] = useState(null);
+  const [importErrors, setImportErrors] = useState([]);
+  const [importMode, setImportMode] = useState('incremental');
+  const [pendingImportFiles, setPendingImportFiles] = useState([]);
+  const [exportScope, setExportScope] = useState('all');
+  const [selectedExportKnowledgePoints, setSelectedExportKnowledgePoints] = useState([]);
+
+  // Tag state
   const [showTagModal, setShowTagModal] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [tags, setTags] = useState([]);
-  
-  // 标签筛选状态
   const [showTagFilter, setShowTagFilter] = useState(false);
   const [selectedTags, setSelectedTags] = useState([]);
   const [allTags, setAllTags] = useState([]);
-  
+  const [sectionCategories, setSectionCategories] = useState(() => buildCategoryConfig(defaultData));
+  const [categoriesReady, setCategoriesReady] = useState(false);
+  const [categoryModalVisible, setCategoryModalVisible] = useState(false);
+  const [categoryModalMode, setCategoryModalMode] = useState('edit');
+  const [categoryDraft, setCategoryDraft] = useState({ originalName: '', name: '', icon: 'folder-outline', color: colors.primary, deleteTarget: '' });
+  const [groupFormVisible, setGroupFormVisible] = useState(false);
+  const [groupFormMode, setGroupFormMode] = useState('create');
+  const [editingGroupId, setEditingGroupId] = useState(null);
+  const [groupDraft, setGroupDraft] = useState({ name: '', description: '', tags: '', category: SYSTEM_CATEGORY });
+  const [groupActionPoint, setGroupActionPoint] = useState(null);
+  const [moveCategoryVisible, setMoveCategoryVisible] = useState(false);
+  const [moveContext, setMoveContext] = useState(null);
+  const [focusedGroupField, setFocusedGroupField] = useState(null);
+  const [reorderedCategoryId, setReorderedCategoryId] = useState(null);
+  const [batchDeleteConfirmVisible, setBatchDeleteConfirmVisible] = useState(false);
+  const [deleteBookmarkVisible, setDeleteBookmarkVisible] = useState(false);
+  const [deleteBookmarkDraft, setDeleteBookmarkDraft] = useState({ name: '', deleteTarget: '' });
+  const groupNameRef = useRef(null);
+  const groupDescriptionRef = useRef(null);
+  const groupTagsRef = useRef(null);
+  const groupFormScrollRef = useRef(null);
+  const consumedLaunchIntentRef = useRef(null);
 
-  
-  // 加载状态
-  const [isLoading, setIsLoading] = useState(false);
-  const loadingAnimation = useRef(new Animated.Value(0)).current;
-  
-  // 添加到最近访问
-  const addToRecentlyViewed = (point) => {
-    setRecentlyViewed(prev => {
-      // 移除已存在的相同知识点
-      const filtered = prev.filter(item => item.id !== point.id);
-      // 添加到开头
-      const updated = [point, ...filtered];
-      // 限制最多5个
-      return updated.slice(0, 5);
-    });
-  };
-  
-  //切换批模式
-  const toggleBatchMode = () => {
-    const newBatchMode = !isBatchMode;
-    console.log('=== toggleBatchMode 被调用 ===');
-    console.log('当前 isBatchMode:', isBatchMode);
-    console.log('新的 isBatchMode:', newBatchMode);
-    
-    setIsBatchMode(newBatchMode);
-    setShowDeleteButton(newBatchMode); // 显示/隐藏删除按钮
-    if (!newBatchMode) {
-      setSelectedPoints([]); // 退出批量模式时清空选择
-    }
-    console.log('状态已更新，showDeleteButton:', newBatchMode);
-    console.log('===========================');
-    
-    // 强制刷新
-    setTimeout(() => {
-      console.log('延迟检查 - isBatchMode 应该已经是:', newBatchMode);
-    }, 100);
-  };
-  
-  // 切换知识点选择状态
-  const togglePointSelection = (pointId) => {
-    setSelectedPoints(prev => {
-      if (prev.includes(pointId)) {
-        return prev.filter(id => id !== pointId);
-      } else {
-        return [...prev, pointId];
-      }
-    });
-  };
-  
-  // 全选/取消全选
-  const toggleSelectAll = () => {
-    if (selectedPoints.length === knowledgePoints.length) {
-      setSelectedPoints([]);
-    } else {
-      setSelectedPoints(knowledgePoints.map(point => point.id));
-    }
-  };
-  
-  // 批量删除
-  const batchDelete = () => {
-    if (selectedPoints.length === 0) {
-      console.log('没有选中的知识点，跳过删除');
-      if (Platform.OS === 'web') {
-        alert('请先选择要删除的知识点');
-      } else {
-        Alert.alert('提示', '请先选择要删除的知识点');
-      }
+  const canManage = typeof canManageFiles === 'boolean' ? canManageFiles : Boolean(profName && sectName && userDepartment === profName && userSection === sectName);
+  const canCreateGroup = sectionCapabilities?.canCreateGroup ?? canManage;
+  const canEditGroup = sectionCapabilities?.canEditGroup ?? canManage;
+  const canDeleteGroup = sectionCapabilities?.canDeleteGroup ?? canManage;
+  const canUploadFiles = sectionCapabilities?.canUploadFiles ?? canManage;
+  const canImportFiles = canCreateGroup && canUploadFiles;
+  const canManageBookmarks = canEditGroup;
+  const canBatchManageGroups = canEditGroup || canDeleteGroup;
+  const todayStr = today;
+
+  // ---- Category grouping ----
+  const categoryGroups = useMemo(() => {
+    const g = {};
+    sectionCategories.forEach((cat) => { if (cat?.name) g[cat.name] = []; });
+    knowledgePoints.forEach(p => { const c = p.category || SYSTEM_CATEGORY; if (!g[c]) g[c] = []; g[c].push(p); });
+    return g;
+  }, [knowledgePoints, sectionCategories]);
+
+  const bookmarkCats = useMemo(() => {
+    const configured = sectionCategories.map((cat) => cat.name).filter(Boolean);
+    const extras = Object.keys(categoryGroups).filter((cat) => !configured.includes(cat));
+    const cats = [...configured, ...extras];
+    return cats.length ? cats : [SYSTEM_CATEGORY];
+  }, [categoryGroups, sectionCategories]);
+
+  const getSectionCatMeta = React.useCallback((cat) => {
+    return sectionCategories.find((item) => item.name === cat) || getCatMeta(cat);
+  }, [sectionCategories]);
+
+  const getCategoryLabel = React.useCallback((cat) => {
+    return getSectionCatMeta(cat)?.label || cat || SYSTEM_CATEGORY;
+  }, [getSectionCatMeta]);
+
+  const openCategoryModal = React.useCallback((mode = 'edit', cat = activeCategory || bookmarkCats[activeBookmarkIndex] || SYSTEM_CATEGORY) => {
+    if (mode === 'edit' && searchKeyword.trim()) {
+      Alert.alert('先退出搜索', '搜索时会跨书签展示资料，请先清除搜索后再管理书签。');
       return;
     }
-    
-    console.log('=== 开始批量删除知识点 ===');
-    console.log('选中的知识点 ID:', selectedPoints);
-    console.log('当前知识点总数:', knowledgePoints.length);
-    
-    // 执行删除操作
-    const performDelete = async () => {
-      try {
-        console.log('执行删除操作...');
-        
-        // 从知识点中删除选中的知识点
-        const newPoints = knowledgePoints.filter(p => !selectedPoints.includes(p.id));
-        console.log('删除后知识点数量:', newPoints.length);
-        
-        // 检查是否有知识点被删除
-        if (newPoints.length === knowledgePoints.length) {
-          console.log('没有知识点被删除');
-          if (Platform.OS === 'web') {
-            alert('没有知识点被删除，请检查选择的知识点是否存在');
-          } else {
-            Alert.alert('提示', '没有知识点被删除，请检查选择的知识点是否存在');
-          }
+    const target = mode === 'create' ? '' : (cat || SYSTEM_CATEGORY);
+    const meta = target ? getSectionCatMeta(target) : { icon: 'folder-outline', color: colors.primary, label: '' };
+    setCategoryModalMode(mode);
+    setCategoryDraft({
+      originalName: target,
+      name: mode === 'create' ? '' : (meta.label || target),
+      icon: meta.icon || 'folder-outline',
+      color: meta.color || colors.primary,
+      deleteTarget: '',
+    });
+    setCategoryModalVisible(true);
+  }, [activeBookmarkIndex, activeCategory, bookmarkCats, getSectionCatMeta, searchKeyword]);
+
+  const clampBookmarkIndex = React.useCallback((idx) => {
+    if (bookmarkCats.length <= 0) return 0;
+    const safeIdx = Number.isFinite(idx) ? idx : 0;
+    return Math.max(0, Math.min(safeIdx, bookmarkCats.length - 1));
+  }, [bookmarkCats.length]);
+
+  const snapBookmarkToIndex = React.useCallback((idx, { animated = true, updateCategory = true } = {}) => {
+    const targetIdx = clampBookmarkIndex(idx);
+    const targetY = targetIdx * BK_H;
+    setActiveBookmarkIndex(targetIdx);
+    const cat = bookmarkCats[targetIdx];
+    if (cat && updateCategory) setActiveCategory(cat);
+    bookmarkSnapPulse.stopAnimation();
+    bookmarkSnapPulse.setValue(0);
+    Animated.sequence([
+      Animated.timing(bookmarkSnapPulse, {
+        toValue: 1,
+        duration: 120,
+        useNativeDriver: false,
+      }),
+      Animated.spring(bookmarkSnapPulse, {
+        toValue: 0,
+        useNativeDriver: false,
+        tension: 190,
+        friction: 7,
+      }),
+    ]).start();
+    if (animated) {
+      Animated.spring(bookmarkScrollY, {
+        toValue: targetY,
+        useNativeDriver: false,
+        tension: 180,
+        friction: 24,
+      }).start();
+    } else {
+      bookmarkScrollY.setValue(targetY);
+    }
+    return targetIdx;
+  }, [bookmarkCats, bookmarkScrollY, bookmarkSnapPulse, clampBookmarkIndex]);
+
+  const stopWheelIndicatorGuide = React.useCallback(() => {
+    if (wheelIndicatorGuideAnim.current) {
+      wheelIndicatorGuideAnim.current.stop();
+      wheelIndicatorGuideAnim.current = null;
+    }
+    wheelIndicatorGuideY.stopAnimation();
+    wheelIndicatorGuideY.setValue(0);
+  }, [wheelIndicatorGuideY]);
+
+  const getWheelEdgeFeedbackState = React.useCallback((scrollY = activeBookmarkIndex * BK_H) => {
+    const maxScrollY = Math.max(0, (bookmarkCats.length - 1) * BK_H);
+    if (maxScrollY <= 0) return 'at_edge';
+    const y = Math.max(0, Math.min(maxScrollY, Number.isFinite(scrollY) ? scrollY : 0));
+    const edgeDistance = Math.min(y, maxScrollY - y);
+    if (edgeDistance <= 2) return 'at_edge';
+    if (edgeDistance <= BK_H) return 'near_edge';
+    return 'normal';
+  }, [activeBookmarkIndex, bookmarkCats.length]);
+
+  const setWheelEdgeFeedbackState = React.useCallback((nextState) => {
+    const state = nextState === 'at_edge' || nextState === 'near_edge' ? nextState : 'normal';
+    if (wheelEdgeStateRef.current === state) return;
+    wheelEdgeStateRef.current = state;
+    setWheelEdgeState(state);
+  }, []);
+
+  const showWheelIndicator = React.useCallback(() => {
+    if (searchKeyword.trim() || bookmarkCats.length <= 1) return;
+    if (wheelIndicatorHideTimer.current) {
+      clearTimeout(wheelIndicatorHideTimer.current);
+      wheelIndicatorHideTimer.current = null;
+    }
+    const currentY = bookmarkScrollY.__getValue?.() ?? bookmarkScrollY._value ?? activeBookmarkIndex * BK_H;
+    const edgeState = getWheelEdgeFeedbackState(currentY);
+    wheelEdgeStateRef.current = edgeState;
+    setWheelEdgeState(edgeState);
+    wheelIndicatorOpacity.stopAnimation();
+    Animated.timing(wheelIndicatorOpacity, {
+      toValue: 0.88,
+      duration: 120,
+      useNativeDriver: false,
+    }).start();
+  }, [activeBookmarkIndex, bookmarkCats.length, bookmarkScrollY, getWheelEdgeFeedbackState, searchKeyword, wheelIndicatorOpacity]);
+
+  const hideWheelIndicator = React.useCallback((delay = 450) => {
+    if (wheelIndicatorHideTimer.current) clearTimeout(wheelIndicatorHideTimer.current);
+    wheelIndicatorHideTimer.current = setTimeout(() => {
+      wheelIndicatorOpacity.stopAnimation();
+      Animated.timing(wheelIndicatorOpacity, {
+        toValue: 0,
+        duration: 260,
+        useNativeDriver: false,
+      }).start(({ finished }) => {
+        if (finished) stopWheelIndicatorGuide();
+      });
+      wheelIndicatorHideTimer.current = null;
+    }, delay);
+  }, [stopWheelIndicatorGuide, wheelIndicatorOpacity]);
+
+  const bookmarkPanResponder = React.useMemo(() => {
+    const maxScrollY = Math.max(0, (bookmarkCats.length - 1) * BK_H);
+    const canPan = () => bookmarkCats.length > 1 && !searchKeyword.trim();
+    const canTouchBookmark = () => !searchKeyword.trim() && (bookmarkCats.length > 1 || canManageBookmarks);
+    return PanResponder.create({
+      onStartShouldSetPanResponderCapture: () => canTouchBookmark(),
+      onMoveShouldSetPanResponderCapture: (_, gesture) => canPan() && Math.abs(gesture.dy) > 2,
+      onPanResponderGrant: (evt) => {
+        setMainScrollEnabled(false);
+        isBookmarkDraggingRef.current = false;
+        wheelIndicatorGuideY.setValue(0);
+        showWheelIndicator();
+        bookmarkLongPressTriggered.current = false;
+        const currentY = bookmarkScrollY.__getValue?.() ?? bookmarkScrollY._value ?? 0;
+        const touchIndex = clampBookmarkIndex(Math.floor((currentY + evt.nativeEvent.locationY) / BK_H));
+        if (canManageBookmarks && !searchKeyword.trim()) {
+          bookmarkLongPressTimer.current = setTimeout(() => {
+            bookmarkLongPressTriggered.current = true;
+            setMainScrollEnabled(true);
+            openCategoryModal('edit', bookmarkCats[touchIndex]);
+          }, 560);
+        }
+        bookmarkScrollY.stopAnimation((value) => {
+          bookmarkPanStartY.current = value;
+        });
+      },
+      onPanResponderMove: (_, gesture) => {
+        if (bookmarkLongPressTimer.current && Math.abs(gesture.dy) > 3) {
+          clearTimeout(bookmarkLongPressTimer.current);
+          bookmarkLongPressTimer.current = null;
+        }
+        if (!isBookmarkDraggingRef.current && Math.abs(gesture.dy) > 3) {
+          isBookmarkDraggingRef.current = true;
+          stopWheelIndicatorGuide();
+        }
+        if (canPan()) {
+          const nextY = Math.max(0, Math.min(maxScrollY, bookmarkPanStartY.current - gesture.dy));
+          bookmarkScrollY.setValue(nextY);
+          const scrolledBy = nextY - bookmarkPanStartY.current;
+          wheelIndicatorGuideY.setValue(Math.max(-84, Math.min(84, scrolledBy * 0.82)));
+          setWheelEdgeFeedbackState(getWheelEdgeFeedbackState(nextY));
+        }
+      },
+      onPanResponderRelease: (_, gesture) => {
+        setMainScrollEnabled(true);
+        if (bookmarkLongPressTimer.current) {
+          clearTimeout(bookmarkLongPressTimer.current);
+          bookmarkLongPressTimer.current = null;
+        }
+        if (bookmarkLongPressTriggered.current) {
+          bookmarkLongPressTriggered.current = false;
+          isBookmarkDraggingRef.current = false;
+          hideWheelIndicator(120);
           return;
         }
-        
-        // 先更新状态
-        setKnowledgePoints(newPoints);
-        
-        // 然后保存数据到存储
-        await saveKnowledgePoints(newPoints);
-        console.log('数据已保存到存储');
-        
-        // 重置选择状态和批量模式
+        const projectedY = bookmarkPanStartY.current - gesture.dy;
+        const movedEnough = Math.abs(gesture.dy) > BK_H * 0.22 || Math.abs(gesture.vy) > 0.28;
+        const velocityDirection = gesture.vy < -0.28 ? 1 : gesture.vy > 0.28 ? -1 : 0;
+        const dragDirection = gesture.dy < 0 ? 1 : gesture.dy > 0 ? -1 : 0;
+        const nearestIdx = getSelectedIndex(projectedY);
+        const targetIdx = movedEnough
+          ? (nearestIdx === activeBookmarkIndex ? activeBookmarkIndex + (velocityDirection || dragDirection) : nearestIdx)
+          : activeBookmarkIndex;
+        const snappedIdx = clampBookmarkIndex(targetIdx);
+        snapBookmarkToIndex(snappedIdx, { animated: true, updateCategory: true });
+        setWheelEdgeFeedbackState(getWheelEdgeFeedbackState(snappedIdx * BK_H));
+        isBookmarkDraggingRef.current = false;
+        hideWheelIndicator(450);
+      },
+      onPanResponderTerminate: (_, gesture) => {
+        setMainScrollEnabled(true);
+        if (bookmarkLongPressTimer.current) {
+          clearTimeout(bookmarkLongPressTimer.current);
+          bookmarkLongPressTimer.current = null;
+        }
+        bookmarkLongPressTriggered.current = false;
+        isBookmarkDraggingRef.current = false;
+        bookmarkScrollY.stopAnimation((value) => {
+          const snappedIdx = clampBookmarkIndex(Math.round(value / BK_H));
+          snapBookmarkToIndex(snappedIdx, { animated: true, updateCategory: true });
+          setWheelEdgeFeedbackState(getWheelEdgeFeedbackState(snappedIdx * BK_H));
+        });
+        hideWheelIndicator(300);
+      },
+    });
+  }, [activeBookmarkIndex, bookmarkCats, bookmarkCats.length, bookmarkScrollY, canManageBookmarks, clampBookmarkIndex, getWheelEdgeFeedbackState, hideWheelIndicator, openCategoryModal, searchKeyword, setWheelEdgeFeedbackState, showWheelIndicator, snapBookmarkToIndex, stopWheelIndicatorGuide]);
+
+  // 初始默认选中第一个书签，并在书签变化后让轮盘与当前书签保持同步。
+  useEffect(() => {
+    if (bookmarkCats.length <= 0) {
+      setActiveBookmarkIndex(0);
+      setActiveCategory(null);
+      bookmarkScrollY.setValue(0);
+      return;
+    }
+
+    const idxFromCategory = activeCategory ? bookmarkCats.indexOf(activeCategory) : -1;
+    const nextIdx = idxFromCategory >= 0 ? idxFromCategory : clampBookmarkIndex(activeBookmarkIndex);
+    if (nextIdx !== activeBookmarkIndex) {
+      setActiveBookmarkIndex(nextIdx);
+      bookmarkScrollY.setValue(nextIdx * BK_H);
+    }
+    if (!searchKeyword.trim() && bookmarkCats[nextIdx] && activeCategory !== bookmarkCats[nextIdx]) {
+      setActiveCategory(bookmarkCats[nextIdx]);
+    }
+  }, [bookmarkCats, activeCategory, activeBookmarkIndex, searchKeyword, bookmarkScrollY, clampBookmarkIndex]);
+
+  useEffect(() => {
+    let timer = null;
+    if (!hasNudgedWheel.current && bookmarkCats.length > 1 && !searchKeyword.trim()) {
+      hasNudgedWheel.current = true;
+      timer = setTimeout(() => {
+        Animated.sequence([
+          Animated.timing(wheelNudgeAnim, {
+            toValue: 1,
+            duration: 190,
+            useNativeDriver: false,
+          }),
+          Animated.timing(wheelNudgeAnim, {
+            toValue: -1,
+            duration: 240,
+            useNativeDriver: false,
+          }),
+          Animated.spring(wheelNudgeAnim, {
+            toValue: 0,
+            useNativeDriver: false,
+            tension: 150,
+            friction: 9,
+          }),
+        ]).start();
+      }, 650);
+    }
+    return () => {
+      if (timer) clearTimeout(timer);
+      wheelNudgeAnim.stopAnimation();
+      bookmarkSnapPulse.stopAnimation();
+      wheelIndicatorOpacity.stopAnimation();
+      stopWheelIndicatorGuide();
+      if (wheelIndicatorHideTimer.current) clearTimeout(wheelIndicatorHideTimer.current);
+      if (bookmarkLongPressTimer.current) clearTimeout(bookmarkLongPressTimer.current);
+    };
+  }, [bookmarkCats.length, bookmarkSnapPulse, searchKeyword, stopWheelIndicatorGuide, wheelIndicatorOpacity, wheelNudgeAnim]);
+
+  useEffect(() => {
+    const query = searchKeyword.trim();
+    const resetSearch = { loading: false, error: '', query, files: [] };
+
+    if (!query || !canUseRemoteFiles()) {
+      setRemoteFileSearch(resetSearch);
+      return undefined;
+    }
+
+    let active = true;
+    setRemoteFileSearch({ loading: true, error: '', query, files: [] });
+
+    const timer = setTimeout(async () => {
+      try {
+        const data = await FileAPI.getFiles({
+          search: query,
+          profession: profName,
+          department: sectName,
+          limit: 80,
+          sortBy: 'updatedAt',
+          sortOrder: 'desc',
+        });
+        if (!active) return;
+        setRemoteFileSearch({
+          loading: false,
+          error: '',
+          query,
+          files: Array.isArray(data?.files) ? data.files.map(normalizeRemoteSearchFile) : [],
+        });
+      } catch (error) {
+        if (!active) return;
+        setRemoteFileSearch({
+          loading: false,
+          error: error?.message || '后端文件搜索失败',
+          query,
+          files: [],
+        });
+      }
+    }, 260);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [profName, remoteSearchRetryKey, searchKeyword, sectName]);
+
+  const remoteFileMatchesByPointId = useMemo(() => {
+    const grouped = new Map();
+    remoteFileSearch.files.forEach((file) => {
+      const pointId = getRemoteSearchFilePointId(file);
+      if (!pointId) return;
+      const current = grouped.get(pointId) || [];
+      if (!current.some((item) => String(item.id) === String(file.id))) {
+        current.push(file);
+      }
+      grouped.set(pointId, current);
+    });
+    return grouped;
+  }, [remoteFileSearch.files]);
+
+  const getSearchMatches = React.useCallback((point, rawQuery) => {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (!q) return [];
+    const matches = [];
+    const add = (type, text) => {
+      if (text && !matches.some(m => m.type === type && m.text === text)) matches.push({ type, text });
+    };
+    if (String(point.name || '').toLowerCase().includes(q)) add('文件夹', point.name);
+    const remoteFileHits = remoteFileMatchesByPointId.get(String(point.id)) || [];
+    if (remoteFileHits.length > 0) add('后端文件', getFileDisplayName(remoteFileHits[0].name));
+    const hitFile = getFilesForPoint(point, todayStr).find(f => String(f.name || '').toLowerCase().includes(q));
+    if (hitFile) add('文件名', getFileDisplayName(hitFile.name));
+    const hitTag = Array.isArray(point.tags) ? point.tags.find(t => String(t || '').toLowerCase().includes(q)) : null;
+    if (hitTag) add('标签', hitTag);
+    if (String(point.description || '').toLowerCase().includes(q)) add('资料说明', '说明内容');
+    if (String(point.category || '').toLowerCase().includes(q)) add('书签', point.category);
+    return matches.slice(0, 3);
+  }, [remoteFileMatchesByPointId, todayStr]);
+
+  // ---- Filtered list ----
+  const filteredPoints = useMemo(() => {
+    let list = knowledgePoints;
+    const isSearching = !!searchKeyword.trim();
+    if (!isSearching && activeCategory) list = list.filter(p => (p.category||SYSTEM_CATEGORY) === activeCategory);
+    if (isSearching) {
+      list = list.filter(p => getSearchMatches(p, searchKeyword).length > 0);
+    }
+    list = [...list].sort((a,b) => {
+      if (sortBy === 'name') return sortOrder==='asc' ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name);
+      if (sortBy === 'files') return sortOrder==='asc' ? getPointFileCount(a)-getPointFileCount(b) : getPointFileCount(b)-getPointFileCount(a);
+      if (sortBy === 'recent') return sortOrder==='asc' ? new Date(a.updatedAt)-new Date(b.updatedAt) : new Date(b.updatedAt)-new Date(a.updatedAt);
+      return 0;
+    });
+    return list;
+  }, [knowledgePoints, activeCategory, searchKeyword, sortBy, sortOrder, getSearchMatches]);
+
+  const filteredFileCount = filteredPoints.reduce((sum, p) => sum + (getPointFileCount(p) || getFilesForPoint(p, todayStr).length), 0);
+
+  // ---- Persistence ----
+  const saveKPs = React.useCallback(async (pts) => {
+    await saveSectionKnowledgePoints(sectName, pts);
+  }, [sectName]);
+
+  const loadKPs = React.useCallback(async () => {
+    setIsLoading(true);
+    let remoteErrorMessage = '';
+    try {
+      const points = await loadSectionKnowledgePoints(sectName, {
+        fallback: defaultData,
+        profession: profName,
+        section: sectName,
+        today,
+        onRemoteError: (error) => {
+          remoteErrorMessage = error?.message || '后端读取失败';
+        },
+      });
+      setKnowledgePoints(points);
+      setSectionLoadError(
+        remoteErrorMessage
+          ? `后端文件夹读取失败，当前显示本地缓存：${remoteErrorMessage}`
+          : ''
+      );
+    } catch(e) {
+      console.warn('科室文件夹读取失败', e);
+      setSectionLoadError(e?.message || '科室文件夹读取失败');
+    } finally { setIsLoading(false); }
+  }, [defaultData, profName, sectName, today]);
+
+  const saveSectionCategories = React.useCallback(async (cats) => {
+    try {
+      const j = JSON.stringify(cats);
+      const dn = typeof department === 'string' ? department : department.name;
+      if (Platform.OS === 'web') { try { localStorage.setItem(`sectionCategories_${dn}`, j); } catch(e){} }
+      else { if (AsyncStorage) { try { await AsyncStorage.setItem(`sectionCategories_${dn}`, j); } catch(e){} } }
+    } catch(e) {}
+  }, [department]);
+
+  useEffect(() => { loadKPs(); }, [loadKPs]);
+  useEffect(() => {
+    let alive = true;
+    const loadCategories = async () => {
+      setCategoriesReady(false);
+      try {
+        let jv = null;
+        const dn = typeof department === 'string' ? department : department.name;
+        if (Platform.OS === 'web') { try { jv = localStorage.getItem(`sectionCategories_${dn}`); } catch(e) { jv = null; } }
+        else { if (AsyncStorage) { try { jv = await AsyncStorage.getItem(`sectionCategories_${dn}`); } catch(e) { jv = null; } } }
+        const stored = jv ? JSON.parse(jv) : [];
+        if (alive) setSectionCategories(buildCategoryConfig(knowledgePoints, stored));
+      } catch(e) {
+        if (alive) setSectionCategories(buildCategoryConfig(knowledgePoints));
+      } finally {
+        if (alive) setCategoriesReady(true);
+      }
+    };
+    loadCategories();
+    return () => { alive = false; };
+  }, [department]);
+  useEffect(() => {
+    if (!categoriesReady) return;
+    const merged = buildCategoryConfig(knowledgePoints, sectionCategories);
+    if (!sameCategoryConfig(merged, sectionCategories)) setSectionCategories(merged);
+  }, [knowledgePoints, categoriesReady, sectionCategories]);
+  useEffect(() => {
+    if (categoriesReady) saveSectionCategories(sectionCategories);
+  }, [sectionCategories, categoriesReady, saveSectionCategories]);
+  useEffect(() => { if (Platform.OS==='web') return; const sub = BackHandler.addEventListener('hardwareBackPress', () => { onBack?.(); return true; }); return () => sub.remove(); }, [onBack]);
+
+  const updateKPs = React.useCallback((np) => {
+    const arr = typeof np === 'function' ? np(knowledgePoints) : np;
+    setKnowledgePoints(arr);
+    saveKPs(arr);
+    return arr;
+  }, [knowledgePoints, saveKPs]);
+  const handleUpdateKP = (up) => { updateKPs(prev => prev.map(p => String(p.id)===String(up.id) ? up : p)); };
+
+  // ---- Bookmark switch ----
+  // 搜索时跨书签显示，但保留当前书签位置，避免搜索过程误切书签。
+
+  // ---- File operations ----
+  const ensureCategory = (name) => {
+    const safeName = normalizeText(name, SYSTEM_CATEGORY) || SYSTEM_CATEGORY;
+    if (sectionCategories.some((cat) => cat.name === safeName)) return;
+    setSectionCategories((prev) => buildCategoryConfig([], [...prev, makeCategoryConfig(safeName, prev.length)]));
+  };
+  const focusCategory = (name) => {
+    const idx = bookmarkCats.indexOf(name);
+    if (idx >= 0) snapBookmarkToIndex(idx, { animated: true, updateCategory: true });
+    else setActiveCategory(name);
+  };
+  const groupFieldRefs = {
+    name: groupNameRef,
+    description: groupDescriptionRef,
+    tags: groupTagsRef,
+  };
+  const groupFieldOrder = ['name', 'description', 'tags'];
+  const focusGroupField = (field) => {
+    setFocusedGroupField(field);
+    const y = field === 'description' ? 68 : field === 'tags' ? 232 : 0;
+    setTimeout(() => {
+      groupFormScrollRef.current?.scrollTo?.({ y, animated: true });
+      groupFieldRefs[field]?.current?.focus?.();
+    }, 40);
+  };
+  const moveGroupFieldFocus = (direction) => {
+    const currentIndex = Math.max(0, groupFieldOrder.indexOf(focusedGroupField || 'name'));
+    const nextIndex = Math.max(0, Math.min(groupFieldOrder.length - 1, currentIndex + direction));
+    focusGroupField(groupFieldOrder[nextIndex]);
+  };
+  const closeGroupForm = () => {
+    Keyboard.dismiss();
+    setFocusedGroupField(null);
+    setGroupFormVisible(false);
+  };
+  const selectCategoryForEditing = (cat) => {
+    const meta = cat || makeCategoryConfig(SYSTEM_CATEGORY);
+    setCategoryModalMode('edit');
+    setCategoryDraft({
+      originalName: meta.name || SYSTEM_CATEGORY,
+      name: meta.label || meta.name || SYSTEM_CATEGORY,
+      icon: meta.icon || 'folder-outline',
+      color: meta.color || colors.primary,
+      deleteTarget: '',
+    });
+  };
+  const startCreateBookmark = () => {
+    setCategoryModalMode('create');
+    setCategoryDraft({ originalName: '', name: '', icon: 'folder-outline', color: colors.primary, deleteTarget: '' });
+    setCategoryModalVisible(true);
+  };
+  const openDeleteBookmarkFromRail = () => {
+    if (searchKeyword.trim()) {
+      Alert.alert('先退出搜索', '搜索时会跨书签展示资料，请先清除搜索后再删除书签。');
+      return;
+    }
+    const current = selectedBookmarkCat || SYSTEM_CATEGORY;
+    const meta = getSectionCatMeta(current);
+    if (!current || meta?.system || current === SYSTEM_CATEGORY) {
+      Alert.alert('不能删除', '“未分类”是系统书签，用于接收未归类文件夹。');
+      return;
+    }
+    const count = (categoryGroups[current] || []).length;
+    if (count <= 0) {
+      const remove = () => removeCategoryByName(current, SYSTEM_CATEGORY);
+      if (Platform.OS === 'web') {
+        if (window.confirm(`删除书签“${getCategoryLabel(current)}”？该书签为空。`)) remove();
+        return;
+      }
+      Alert.alert('删除书签', `删除“${getCategoryLabel(current)}”？该书签为空。`, [
+        { text: '取消', style: 'cancel' },
+        { text: '删除书签', style: 'destructive', onPress: remove },
+      ]);
+      return;
+    }
+    setDeleteBookmarkDraft({ name: current, deleteTarget: '' });
+    setDeleteBookmarkVisible(true);
+  };
+  const openGroupForm = (mode = 'create', point = null) => {
+    const defaultCategory = point?.category || selectedBookmarkCat || SYSTEM_CATEGORY;
+    setGroupFormMode(mode);
+    setEditingGroupId(point?.id || null);
+    setGroupDraft({
+      name: point?.name || '',
+      description: point?.description || '',
+      tags: Array.isArray(point?.tags) ? point.tags.join('，') : '',
+      category: defaultCategory,
+    });
+    setGroupFormVisible(true);
+    setFocusedGroupField(null);
+  };
+
+  useEffect(() => {
+    if (!launchIntent?.id || consumedLaunchIntentRef.current === launchIntent.id) return;
+    consumedLaunchIntentRef.current = launchIntent.id;
+    if (launchIntent.type !== 'create-group') return;
+
+    if (!canCreateGroup) {
+      Alert.alert('权限不足', '当前账号没有在本科室新建文件夹的权限。');
+      return;
+    }
+
+    setSearchQuery('');
+    setSearchKeyword('');
+    setSelectedPoints([]);
+    setIsBatchMode(false);
+    setShowManageMenu(false);
+    setGroupActionPoint(null);
+    setTimeout(() => openGroupForm('create'), 80);
+  }, [launchIntent?.id, launchIntent?.type, canCreateGroup]);
+
+  const saveGroupForm = async () => {
+    Keyboard.dismiss();
+    if (groupFormMode === 'create' && !canCreateGroup) {
+      Alert.alert('权限不足', '当前账号没有在本科室新建文件夹的权限。');
+      return;
+    }
+    if (groupFormMode !== 'create' && !canEditGroup) {
+      Alert.alert('权限不足', '当前账号没有编辑本科室文件夹的权限。');
+      return;
+    }
+    const name = normalizeText(groupDraft.name);
+    if (!name) { Alert.alert('提示', '请填写文件夹名称'); return; }
+    const category = normalizeText(groupDraft.category, selectedBookmarkCat || SYSTEM_CATEGORY) || SYSTEM_CATEGORY;
+    const meta = getSectionCatMeta(category);
+    ensureCategory(category);
+    const tags = splitTags(groupDraft.tags);
+
+    setIsLoading(true);
+    try {
+      if (groupFormMode === 'create') {
+        const np = {
+          id: Date.now(),
+          name,
+          description: normalizeText(groupDraft.description, '已生效文件夹。'),
+          fileCount: 0,
+          icon: meta.icon || 'folder-outline',
+          profession: profName,
+          department: sectName,
+          section: sectName,
+          category,
+          tags,
+          color: meta.color || colors.primary,
+          createdAt: today,
+          updatedAt: today,
+          files: [],
+        };
+        const savedPoint = await createSectionKnowledgePoint(np, {
+          profession: profName,
+          section: sectName,
+        });
+        updateKPs(prev => [savedPoint, ...prev]);
+        closeGroupForm();
+        setGroupDraft({ name: '', description: '', tags: '', category: SYSTEM_CATEGORY });
+        focusCategory(category);
+        Alert.alert('添加成功', `文件夹已加入「${getCategoryLabel(category)}」`);
+        return;
+      }
+
+      const currentPoint = knowledgePoints.find((point) => String(point.id) === String(editingGroupId));
+      if (!currentPoint) throw new Error('未找到要编辑的文件夹');
+      const draftPoint = {
+        ...currentPoint,
+        name,
+        description: normalizeText(groupDraft.description, currentPoint.description || ''),
+        tags,
+        category,
+        color: currentPoint.color || meta.color,
+        updatedAt: today,
+      };
+      const savedPoint = await updateSectionKnowledgePoint(draftPoint);
+      updateKPs(prev => prev.map((point) => String(point.id) === String(editingGroupId) ? {
+        ...point,
+        ...savedPoint,
+        files: savedPoint.files?.length ? savedPoint.files : point.files,
+      } : point));
+      closeGroupForm();
+      setGroupActionPoint(null);
+      focusCategory(category);
+    } catch (error) {
+      Alert.alert(groupFormMode === 'create' ? '添加失败' : '保存失败', error?.message || '请稍后重试。');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+  const saveCategory = async () => {
+    const draftName = normalizeText(categoryDraft.name);
+    if (!draftName) { Alert.alert('提示', '请填写书签名称'); return; }
+    const originalName = categoryDraft.originalName;
+    const isSystem = originalName === SYSTEM_CATEGORY;
+    const nextName = isSystem ? SYSTEM_CATEGORY : draftName;
+    const exists = sectionCategories.some((cat) => cat.name === nextName && cat.name !== originalName);
+    if (exists) { Alert.alert('名称重复', '已经存在同名书签'); return; }
+    if (categoryModalMode === 'create') {
+      const nextConfig = makeCategoryConfig(nextName, sectionCategories.length, {
+        label: draftName,
+        icon: categoryDraft.icon,
+        color: categoryDraft.color,
+      });
+      setSectionCategories((prev) => [...prev, nextConfig]);
+      setCategoryModalVisible(false);
+      setTimeout(() => focusCategory(nextName), 0);
+      return;
+    }
+    if (!isSystem && originalName !== nextName) {
+      const renamedPoints = knowledgePoints
+        .filter((point) => (point.category || SYSTEM_CATEGORY) === originalName)
+        .map((point) => ({ ...point, category: nextName, updatedAt: today }));
+      setIsLoading(true);
+      try {
+        await Promise.all(renamedPoints.map(updateSectionKnowledgePoint));
+      } catch (error) {
+        setIsLoading(false);
+        Alert.alert('保存失败', error?.message || '请稍后重试。');
+        return;
+      }
+      setIsLoading(false);
+    }
+    setSectionCategories((prev) => prev.map((cat) => cat.name === originalName ? {
+      ...cat,
+      name: nextName,
+      label: draftName,
+      icon: categoryDraft.icon,
+      color: categoryDraft.color,
+      system: cat.system || isSystem,
+    } : cat));
+    if (!isSystem && originalName !== nextName) {
+      updateKPs(prev => prev.map((point) => (point.category || SYSTEM_CATEGORY) === originalName ? { ...point, category: nextName, updatedAt: today } : point));
+    }
+    setCategoryModalVisible(false);
+    setActiveCategory(nextName);
+    setTimeout(() => focusCategory(nextName), 0);
+  };
+  const moveCategoryByName = (name, direction) => {
+    const originalName = name;
+    const currentMeta = sectionCategories.find((cat) => cat.name === originalName);
+    if (currentMeta) selectCategoryForEditing(currentMeta);
+    setSectionCategories((prev) => {
+      const currentIndex = prev.findIndex((cat) => cat.name === originalName);
+      const targetIndex = currentIndex + direction;
+      if (currentIndex < 0 || targetIndex < 0 || targetIndex >= prev.length) return prev;
+      const next = [...prev];
+      const [current] = next.splice(currentIndex, 1);
+      next.splice(targetIndex, 0, current);
+      setReorderedCategoryId(originalName);
+      setTimeout(() => setReorderedCategoryId(null), 900);
+      setTimeout(() => snapBookmarkToIndex(targetIndex, { animated: true, updateCategory: true }), 0);
+      return next;
+    });
+  };
+  const removeCategoryByName = async (originalName, target = SYSTEM_CATEGORY) => {
+    const safeTarget = target || SYSTEM_CATEGORY;
+    const movedPoints = knowledgePoints
+      .filter((point) => (point.category || SYSTEM_CATEGORY) === originalName)
+      .map((point) => ({ ...point, category: safeTarget, updatedAt: today }));
+    setIsLoading(true);
+    try {
+      await Promise.all(movedPoints.map(updateSectionKnowledgePoint));
+    } catch (error) {
+      setIsLoading(false);
+      Alert.alert('删除书签失败', error?.message || '请稍后重试。');
+      return;
+    }
+    setIsLoading(false);
+    setSectionCategories((prev) => prev.filter((cat) => cat.name !== originalName));
+    updateKPs(prev => prev.map((point) => (point.category || SYSTEM_CATEGORY) === originalName ? { ...point, category: safeTarget, updatedAt: today } : point));
+    setCategoryModalVisible(false);
+    setDeleteBookmarkVisible(false);
+    setTimeout(() => focusCategory(safeTarget), 0);
+  };
+  const confirmDeleteBookmarkFromRail = () => {
+    const originalName = deleteBookmarkDraft.name;
+    if (!originalName || originalName === SYSTEM_CATEGORY) {
+      Alert.alert('不能删除', '“未分类”是系统书签，用于接收未归类文件夹。');
+      return;
+    }
+    const count = (categoryGroups[originalName] || []).length;
+    const target = deleteBookmarkDraft.deleteTarget && deleteBookmarkDraft.deleteTarget !== originalName ? deleteBookmarkDraft.deleteTarget : '';
+    if (count > 0 && !target) {
+      Alert.alert('请选择迁移目标', '删除非空书签前，需要先选择接收这些文件夹的目标书签。');
+      return;
+    }
+    removeCategoryByName(originalName, target || SYSTEM_CATEGORY);
+  };
+  const toggleBM = () => { if(!canBatchManageGroups){setSelectedPoints([]);return;} const nx=!isBatchMode; setIsBatchMode(nx); if(!nx)setSelectedPoints([]); };
+  const togglePSel = (id) => setSelectedPoints(prev => prev.includes(id)?prev.filter(x=>x!==id):[...prev,id]);
+  const isPSel = (id) => selectedPoints.includes(id);
+  const toggleVisSel = () => {
+    const vids = filteredPoints.map(p=>p.id);
+    const all = vids.length>0 && vids.every(id=>selectedPoints.includes(id));
+    if(all) setSelectedPoints(prev=>prev.filter(id=>!vids.includes(id)));
+    else setSelectedPoints(prev=>Array.from(new Set([...prev,...vids])));
+  };
+  const requestBatchDelete = () => {
+    if(!canDeleteGroup||selectedPoints.length===0)return;
+    setBatchDeleteConfirmVisible(true);
+  };
+  const confirmBatchDelete = async () => {
+    if (!canDeleteGroup) {
+      setBatchDeleteConfirmVisible(false);
+      Alert.alert('权限不足', '当前账号没有删除本科室文件夹的权限。');
+      return;
+    }
+    const perf = async () => {
+      const selectedIdSet = new Set(selectedPoints.map(String));
+      const deletingPoints = knowledgePoints.filter(p=>selectedIdSet.has(String(p.id)));
+      setIsLoading(true);
+      try {
+        await Promise.all(deletingPoints.map(deleteSectionKnowledgePoint));
+        const up = knowledgePoints.filter(p=>!selectedIdSet.has(String(p.id)));
+        setKnowledgePoints(up); await saveKPs(up); setSelectedPoints([]); setIsBatchMode(false);
+        setBatchDeleteConfirmVisible(false);
+        Alert.alert('成功',`已删除 ${knowledgePoints.length-up.length} 个文件夹`);
+      } catch (error) {
+        Alert.alert('删除失败', error?.message || '请稍后重试。');
+      } finally {
+        setIsLoading(false);
+      }
+    };
+    await perf();
+  };
+  const handleManage = (tool) => {
+    setShowManageMenu(false); setSelectedTool(tool);
+    if(tool==='add'){
+      if (!canCreateGroup) { Alert.alert('权限不足', '当前账号没有在本科室新建文件夹的权限。'); return; }
+      openGroupForm('create');setTimeout(()=>setSelectedTool(null),2000);return;
+    }
+    if(tool==='import'){
+      if (!canImportFiles) { Alert.alert('权限不足', '当前账号需要同时具备新建文件夹和上传文件权限。'); return; }
+      setImportExportMode('import');setPendingImportFiles([]);setImportErrors([]);setShowImportExportModal(true);setTimeout(()=>setSelectedTool(null),2000);return;
+    }
+    if(tool==='chart'){setShowVisualization(true);setTimeout(()=>setSelectedTool(null),2000);}
+  };
+  const showFavoriteResult = (result, targetLabel = '资料') => {
+    if (result?.remoteStatus === 'failed') {
+      Alert.alert('同步失败', `本地已更新，后端同步失败：${result.remoteError || targetLabel}`);
+      return;
+    }
+    if (['removed', 'missing'].includes(result?.status)) {
+      Alert.alert('已取消收藏', `「${targetLabel}」已从“我的 / 常用资料”移除。`);
+      return;
+    }
+    if (result?.status === 'exists') {
+      Alert.alert('已收藏', `「${targetLabel}」已在“我的 / 常用资料”中。`);
+      return;
+    }
+    if (result?.status === 'updated') {
+      Alert.alert('已加入常用资料', `「${targetLabel}」已加入“我的 / 常用资料”。`);
+      return;
+    }
+    if (result?.status === 'created') {
+      Alert.alert('收藏成功', `已将「${targetLabel}」收藏到“我的 / 常用资料”。`);
+      return;
+    }
+    Alert.alert('收藏失败', result?.message || '请稍后重试。');
+  };
+  const favoriteGroup = async (point) => {
+    if (!point) return;
+    try {
+      const nextFavorited = !point.isFavorited;
+      const action = nextFavorited ? favoriteSectionGroupToPrivateKnowledge : unfavoriteSectionGroupFromPrivateKnowledge;
+      const result = await action(point, {
+        professionName: profName,
+        sectionName: sectName,
+        department: sectName,
+      });
+      if (result?.status !== 'error') {
+        updateKPs(prev => prev.map((item) => (
+          String(item.id) === String(point.id) ? { ...item, isFavorited: nextFavorited } : item
+        )));
+      }
+      showFavoriteResult(result, point.name || '文件夹');
+    } catch (error) {
+      Alert.alert('收藏失败', error?.message || '请稍后重试。');
+    }
+  };
+  const openGroupActions = (point) => {
+    if (!canEditGroup && !canDeleteGroup) return;
+    setGroupActionPoint(point);
+  };
+  const deleteGroup = (point) => {
+    if (!canDeleteGroup) { Alert.alert('权限不足', '当前账号没有删除本科室文件夹的权限。'); return; }
+    if (!point) return;
+    const remove = async () => {
+      setIsLoading(true);
+      try {
+        await deleteSectionKnowledgePoint(point);
+        updateKPs(prev => prev.filter((item) => String(item.id) !== String(point.id)));
+        setGroupActionPoint(null);
+      } catch (error) {
+        Alert.alert('删除失败', error?.message || '请稍后重试。');
+      } finally {
+        setIsLoading(false);
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(`删除文件夹“${point.name}”？`)) remove();
+      return;
+    }
+    Alert.alert('删除文件夹', `确认删除“${point.name}”？`, [
+      { text: '取消', style: 'cancel' },
+      { text: '删除', style: 'destructive', onPress: remove },
+    ]);
+  };
+  const openMoveCategory = (mode = 'single', point = null) => {
+    if (!canEditGroup) { Alert.alert('权限不足', '当前账号没有迁移本科室文件夹的权限。'); return; }
+    const pointIds = mode === 'batch'
+      ? selectedPoints
+      : (point?.id ? [point.id] : groupActionPoint?.id ? [groupActionPoint.id] : []);
+    if (!pointIds.length) return;
+    setMoveContext({
+      mode,
+      pointIds,
+      title: mode === 'batch' ? `迁移 ${pointIds.length} 个文件夹` : `迁移「${point?.name || groupActionPoint?.name || '文件夹'}」`,
+    });
+    setGroupActionPoint(null);
+    setMoveCategoryVisible(true);
+  };
+  const closeMoveCategory = () => {
+    setMoveCategoryVisible(false);
+    setMoveContext(null);
+  };
+  const moveGroupsToCategory = async (category) => {
+    if (!canEditGroup) { Alert.alert('权限不足', '当前账号没有迁移本科室文件夹的权限。'); return; }
+    const target = normalizeText(category, SYSTEM_CATEGORY);
+    const ids = moveContext?.pointIds || [];
+    if (!ids.length) { closeMoveCategory(); return; }
+    ensureCategory(target);
+    const idSet = new Set(ids.map(String));
+    const movingPoints = knowledgePoints
+      .filter((point) => idSet.has(String(point.id)))
+      .map((point) => ({ ...point, category: target, updatedAt: today }));
+    setIsLoading(true);
+    try {
+      const savedPoints = await Promise.all(movingPoints.map(updateSectionKnowledgePoint));
+      const savedById = new Map(savedPoints.map((point) => [String(point.id), point]));
+      updateKPs(prev => prev.map((point) => {
+        if (!idSet.has(String(point.id))) return point;
+        return {
+          ...point,
+          ...(savedById.get(String(point.id)) || {}),
+          category: target,
+          updatedAt: today,
+        };
+      }));
+      closeMoveCategory();
+      setGroupActionPoint(null);
+      if (moveContext?.mode === 'batch') {
         setSelectedPoints([]);
         setIsBatchMode(false);
-        
-        console.log('删除成功，已成功删除', selectedPoints.length, '个知识点');
-        
-        // 显示成功提示
-        if (Platform.OS === 'web') {
-          alert(`成功删除 ${knowledgePoints.length - newPoints.length} 个知识点`);
-        } else {
-          Alert.alert('成功', `已成功删除 ${knowledgePoints.length - newPoints.length} 个知识点`);
-        }
-      } catch (error) {
-        console.error('批量删除知识点失败:', error);
-        if (Platform.OS === 'web') {
-          alert(`删除知识点失败，请重试。\n${error.message || '未知错误'}`);
-        } else {
-          Alert.alert('错误', `删除知识点失败，请重试。\n${error.message || '未知错误'}`);
-        }
       }
-    };
-    
-    // 显示确认对话框 - Web 端使用 confirm，移动端使用 Alert
-    if (Platform.OS === 'web') {
-      const confirmed = window.confirm(
-        `确认批量删除\n\n数量：${selectedPoints.length} 个知识点\n操作：永久删除\n提示：此操作不可恢复，请谨慎操作。`
-      );
-      if (confirmed) {
-        performDelete();
-      }
-    } else {
-      // 移动端使用 Alert
-      Alert.alert(
-        '确认批量删除',
-        `数量：${selectedPoints.length} 个知识点\n操作：永久删除\n提示：此操作不可恢复，请谨慎操作。`,
-        [
-          {
-            text: '取消',
-            style: 'cancel'
-          },
-          {
-            text: '删除',
-            style: 'destructive',
-            onPress: performDelete
-          }
-        ]
-      );
+      focusCategory(target);
+    } catch (error) {
+      Alert.alert('迁移失败', error?.message || '请稍后重试。');
+    } finally {
+      setIsLoading(false);
     }
   };
-  
-  // 检查是否已选择
-  const isPointSelected = (pointId) => {
-    return selectedPoints.includes(pointId);
+
+  // ---- File import logic ----
+  const checkCompat = (fn) => { const ext = fn.toLowerCase().substring(fn.lastIndexOf('.')); return ['.pdf','.docx','.md','.csv','.xlsx'].includes(ext); };
+  const selectFiles = async () => {
+    try {
+      const r = await DocumentPicker.getDocumentAsync({ type:'*/*', multiple:true, copyToCacheDirectory:true });
+      if(r.canceled||!r.assets?.length)return;
+      const sup = r.assets.filter(f=>checkCompat(f.name)); const unsup = r.assets.filter(f=>!checkCompat(f.name));
+      setPendingImportFiles(sup); setImportStatus(null); setImportProgress(0);
+      setImportErrors(unsup.length>0?[`暂不支持：${unsup.map(f=>f.name).join('、')}`]:[]);
+    } catch(e) { setImportStatus('error'); setImportErrors([e.message||'无法打开文件选择器']); }
   };
-  
-  // 导入导出状态
-  const [showImportExportModal, setShowImportExportModal] = useState(false);
-  const [importExportMode, setImportExportMode] = useState('import'); // 'import' or 'export'
-  const [importStatus, setImportStatus] = useState(null); // 'uploading', 'validating', 'processing', 'completed', 'error'
-  const [exportStatus, setExportStatus] = useState(null); // 'processing', 'completed', 'error'
-  const [importProgress, setImportProgress] = useState(0);
-  const [exportProgress, setExportProgress] = useState(0);
-  const [importErrors, setImportErrors] = useState([]);
-  const [exportFormat, setExportFormat] = useState('csv'); // 'csv', 'excel'
-  const [importMode, setImportMode] = useState('incremental'); // 'incremental', 'full'
-  const [importData, setImportData] = useState([]);
-  const [selectedExportKnowledgePoints, setSelectedExportKnowledgePoints] = useState([]);
-  
-  // Web 端处理导入文件
-  const handleImportFile = () => {
-    // 创建隐藏的文件输入元素 - 支持文件夹选择
-    const fileInput = document.createElement('input');
-    fileInput.type = 'file';
-    fileInput.multiple = true; // 支持多选
-    // 支持选择文件夹
-    fileInput.webkitdirectory = true;
-    fileInput.directory = true;
-    
-    // 文件选择后的处理
-    fileInput.onchange = async (e) => {
+  const importFiles = async () => {
+    if(pendingImportFiles.length===0){Alert.alert('请选择文件','可一次选择多个 PDF、Word、Markdown、CSV 或 Excel 文件');return;}
+    if(!canImportFiles){Alert.alert('权限不足','当前账号需要同时具备新建文件夹和上传文件权限。');return;}
+    setImportStatus('processing'); setImportProgress(12);
+    const importedAt = new Date().toISOString().split('T')[0];
+    const category = selectedBookmarkCat || SYSTEM_CATEGORY;
+    const basePoint = {
+      id: Date.now(),
+      name: `导入文件 ${importedAt}`,
+      description: `一次导入 ${pendingImportFiles.length} 个文件`,
+      category,
+      tags: ['导入文件'],
+      fileCount: pendingImportFiles.length,
+      icon: 'folder-upload-outline',
+      profession: profName,
+      department: sectName,
+      section: sectName,
+      createdAt: importedAt,
+      updatedAt: importedAt,
+      files: [],
+    };
+
+    try {
+      if (canUseRemoteFiles()) {
+        const savedPoint = await createSectionKnowledgePoint(basePoint, {
+          profession: profName,
+          section: sectName,
+        });
+        const uploadedFiles = [];
+        const failedFiles = [];
+
+        for (let index = 0; index < pendingImportFiles.length; index += 1) {
+          const asset = pendingImportFiles[index];
+          try {
+            const result = await FileAPI.uploadFile(asset, {
+              knowledgePointId: savedPoint.id,
+              visibility: savedPoint.visibility || 'department',
+              tags: ['导入文件'],
+            });
+            if (result?.file) uploadedFiles.push(normalizeRemoteSearchFile(result.file));
+          } catch (error) {
+            failedFiles.push(asset.name || `文件 ${index + 1}`);
+          }
+          setImportProgress(20 + Math.round(((index + 1) / pendingImportFiles.length) * 70));
+        }
+
+        if (uploadedFiles.length === 0 && failedFiles.length > 0) {
+          if (savedPoint?.remote) {
+            await deleteSectionKnowledgePoint(savedPoint).catch(() => {});
+          }
+          throw new Error(`文件上传失败：${failedFiles.join('、')}`);
+        }
+
+        const nextPoint = {
+          ...savedPoint,
+          files: uploadedFiles,
+          fileCount: uploadedFiles.length,
+          updatedAt: new Date().toISOString(),
+        };
+        updateKPs(prev => [nextPoint, ...prev.filter((item) => String(item.id) !== String(nextPoint.id))]);
+        setImportProgress(100);
+        setImportStatus('completed');
+        setPendingImportFiles([]);
+        setTimeout(() => {
+          const suffix = failedFiles.length ? `，${failedFiles.length} 个文件失败` : '';
+          Alert.alert('导入完成', `已将 ${uploadedFiles.length} 个文件上传到「${getCategoryLabel(category)}」${suffix}`);
+          setShowImportExportModal(false);
+        }, 650);
+        return;
+      }
+
+      const np = {
+        ...basePoint,
+        files: pendingImportFiles.map((f,i)=>({id:Date.now()+i+1,name:f.name,type:f.mimeType||f.type||'file',size:formatFileSize(f.size||0),uri:f.uri,sourceFile:Platform.OS==='web'?f.file:undefined,date:importedAt})),
+      };
+      updateKPs(prev=>[np,...prev]); setImportProgress(100); setImportStatus('completed');
+      setPendingImportFiles([]);
+      setTimeout(()=>{Alert.alert('导入完成',`已将 ${pendingImportFiles.length} 个文件加入「${getCategoryLabel(category)}」`);setShowImportExportModal(false);},650);
+    } catch (error) {
+      setImportStatus('error');
+      setImportErrors([error?.message || '导入失败，请稍后重试']);
+    }
+  };
+  const handleImportFolder = () => {
+    if(!canImportFiles){Alert.alert('权限不足','当前账号需要同时具备新建文件夹和上传文件权限。');return;}
+    const fi = document.createElement('input'); fi.type='file'; fi.multiple=true; fi.webkitdirectory=true; fi.directory=true;
+    fi.onchange = async (e) => {
       const files = Array.from(e.target.files);
-      if (files.length === 0) return;
-      
-      console.log('选择的文件数量:', files.length);
-      setImportStatus('uploading');
-      setImportProgress(10);
-      
+      if(files.length===0)return; setImportStatus('uploading'); setImportProgress(10);
       try {
-        // 按文件夹分组文件
-        const folderMap = new Map();
-        
-        // 处理所有选中的文件
-        for (let i = 0; i < files.length; i++) {
-          const file = files[i];
-          console.log(`处理文件 ${i + 1}/${files.length}:`, file.name);
-          console.log(`文件路径:`, file.webkitRelativePath);
-          
-          // 获取文件夹名（webkitRelativePath 格式: "文件夹名/文件名"）
-          const relativePath = file.webkitRelativePath;
-          const folderName = relativePath.split('/')[0];
-          
-          if (!folderMap.has(folderName)) {
-            folderMap.set(folderName, []);
-          }
-          folderMap.get(folderName).push(file);
-          
-          // 更新进度
-          setImportProgress(10 + Math.round((i + 1) / files.length * 40));
-        }
-        
-        if (folderMap.size === 0) {
-          Alert.alert('提示', '未找到有效的文件夹');
-          setImportStatus(null);
-          return;
-        }
-        
+        const fm = new Map();
+        files.forEach((f,i)=>{const rp=f.webkitRelativePath; const fn=rp.split('/')[0]; if(!fm.has(fn))fm.set(fn,[]); fm.get(fn).push(f); setImportProgress(10+Math.round((i+1)/files.length*40));});
+        if(fm.size===0){Alert.alert('提示','未找到有效的文件夹');setImportStatus(null);return;}
         setImportProgress(60);
-        
-        // 显示确认对话框
-        const confirmed = window.confirm(
-          `确认导入\n\n文件夹数量：${folderMap.size} 个\n总文件数：${files.length} 个\n导入模式：${importMode === 'incremental' ? '增量导入' : '全量导入（将覆盖现有数据）'}\n\n是否继续？`
-        );
-        
-        if (!confirmed) {
-          setImportStatus(null);
-          return;
-        }
-        
-        // 执行导入
-        performFolderImport(folderMap);
-        
-      } catch (error) {
-        console.error('导入失败:', error);
-        setImportStatus('error');
-        Alert.alert('错误', `导入失败：${error.message}`);
-        setImportStatus(null);
-      }
-    };
-    
-    // 触发文件选择
-    fileInput.click();
-  };
-  
-  // 辅助函数：读取文件为文本
-  const readFileAsText = (file, isBinary = false) => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (event) => resolve(event.target.result);
-      reader.onerror = () => reject(new Error('文件读取失败'));
-      
-      if (isBinary) {
-        // 读取为 ArrayBuffer（用于 Word 和 Excel）
-        reader.readAsArrayBuffer(file);
-      } else {
-        // 读取为文本（用于 JSON 和 CSV）
-        reader.readAsText(file, 'UTF-8');
-      }
-    });
-  };
-  
-  // 解析 Word 文档 (.docx)
-  const parseWordDocument = async (arrayBuffer) => {
-    try {
-      // 使用 mammoth 解析 Word 文档
-      const result = await Mammoth.extractRawText({ arrayBuffer: arrayBuffer });
-      const text = result.value;
-      
-      console.log('Word 文档内容预览:', text.substring(0, 500));
-      
-      // 尝试从文本中提取知识点
-      // 假设每行是一个知识点
-      const lines = text.split('\n').filter(line => line.trim().length > 0);
-      const knowledgePoints = [];
-      
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (line.length > 2 && line.length < 200) { // 过滤太短或太长的行
-          knowledgePoints.push({
-            name: line,
-            description: '',
-            category: '导入知识',
-          });
-        }
-      }
-      
-      console.log('从 Word 提取了', knowledgePoints.length, '个知识点');
-      return knowledgePoints;
-      
-    } catch (error) {
-      console.error('Word 解析失败:', error);
-      throw new Error(`Word 文件解析失败：${error.message}`);
-    }
-  };
-  
-  // 解析 Excel 文件 (.xlsx, .xls)
-  const parseExcelFile = (arrayBuffer) => {
-    try {
-      // 使用 xlsx 解析 Excel
-      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
-      
-      // 获取第一个工作表
-      const firstSheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[firstSheetName];
-      
-      // 转换为 JSON
-      const jsonData = XLSX.utils.sheet_to_json(worksheet);
-      
-      console.log('Excel 数据预览:', jsonData.slice(0, 3));
-      
-      // 映射为标准格式
-      const knowledgePoints = jsonData.map(row => ({
-        name: row['名称'] || row['name'] || row['标题'] || row['title'] || row['A'] || '未命名知识点',
-        description: row['描述'] || row['description'] || row['说明'] || row['desc'] || row['B'] || '',
-        category: row['分类'] || row['category'] || row['类别'] || row['C'] || '默认分类',
-        department: row['部门'] || row['department'] || row['D'] || '',
-        profession: row['专业'] || row['profession'] || row['E'] || '',
-        section: row['章节'] || row['section'] || row['F'] || '',
-      }));
-      
-      console.log('从 Excel 提取了', knowledgePoints.length, '个知识点');
-      return knowledgePoints;
-      
-    } catch (error) {
-      console.error('Excel 解析失败:', error);
-      throw new Error(`Excel 文件解析失败：${error.message}`);
-    }
-  };
-  
-  // CSV 解析函数（简化版）
-  const parseCSV = (csvText) => {
-    const lines = csvText.split('\n').filter(line => line.trim());
-    if (lines.length < 2) return [];
-    
-    // 假设第一行是表头
-    const headers = lines[0].split(',').map(h => h.trim());
-    const data = [];
-    
-    for (let i = 1; i < lines.length; i++) {
-      const values = lines[i].split(',').map(v => v.trim());
-      if (values.length !== headers.length) continue;
-      
-      const item = {};
-      headers.forEach((header, index) => {
-        item[header] = values[index];
-      });
-      data.push(item);
-    }
-    
-    return data;
-  };
-  
-  // 执行导入操作
-  const performImport = async (importedData) => {
-    try {
-      console.log('=== 开始执行导入 ===');
-      console.log('原始导入数据:', importedData);
-      
-      setImportProgress(90);
-      
-      // 使用函数式更新确保获取最新的状态
-      setKnowledgePoints(prevPoints => {
-        console.log('当前知识点数量:', prevPoints.length);
-        
-        let newPoints;
-        if (importMode === 'full') {
-          // 全量导入：覆盖所有数据
-          newPoints = importedData.map((item, index) => ({
-            id: Date.now() + index,
-            name: item.name || item.title || item.名称 || `导入知识点${index + 1}`,
-                    description: item.description || item.desc || '',
-                    category: item.category || item.分类 || '默认分类', // 添加 category 字段
-                    tags: item.tags || item.标签 || [], // 添加 tags 字段
-                    files: [],
-                    department: item.department || department,
-                    profession: item.profession || profession,
-                    section: item.section || '',
-                    createdAt: new Date().toISOString(),
-                    updatedAt: new Date().toISOString(),
-          }));
-          console.log('全量导入模式，新知识点数量:', newPoints.length);
-        } else {
-          // 增量导入：合并数据
-          newPoints = [
-            ...prevPoints,
-            ...importedData.map((item, index) => ({
-              id: Date.now() + index,
-              name: item.name || item.title || item.名称 || `导入知识点${index + 1}`,
-              description: item.description || item.desc || '',
-              category: item.category || item.分类 || '默认分类', // 添加 category 字段
-              tags: item.tags || item.标签 || [], // 添加 tags 字段
-              files: [],
-              department: item.department || department,
-              profession: item.profession || profession,
-              section: item.section || '',
+        const remoteImport = canUseRemoteFiles();
+        const modeText = remoteImport ? '增量导入（后端安全模式）' : (importMode==='incremental'?'增量导入':'全量导入（将覆盖现有数据）');
+        if(!window.confirm(`确认导入\n\n文件夹数量：${fm.size} 个\n总文件数：${files.length} 个\n导入模式：${modeText}\n\n是否继续？`)){setImportStatus(null);return;}
+        const category = selectedBookmarkCat || SYSTEM_CATEGORY;
+        if (remoteImport) {
+          setImportStatus('uploading');
+          const createdPoints = [];
+          const failedFolders = [];
+          let uploadedCount = 0;
+          let processedCount = 0;
+
+          for (const [folderName, folderFiles] of fm.entries()) {
+            const basePoint = {
+              id: Date.now() + processedCount,
+              name: folderName,
+              description: `从文件夹 ${folderName} 导入的资料`,
+              category,
+              tags: ['导入', '文件夹'],
+              fileCount: folderFiles.length,
+              icon: folderFiles.length > 1 ? 'folder-upload-outline' : 'file-document-outline',
+              department: sectName,
+              profession: profName,
+              section: sectName,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
-            }))
-          ];
-          console.log('增量导入模式，合并后知识点数量:', newPoints.length);
-        }
-        
-        console.log('准备更新状态...');
-        console.log('新知识点列表:', newPoints.slice(0, 3)); // 只显示前 3 个
-        
-        // 异步保存数据
-        saveKnowledgePoints(newPoints).then(() => {
-          console.log('数据已保存到存储');
-        });
-        
-        console.log('状态已更新');
-        return newPoints;
-      });
-      
-      setImportProgress(100);
-      setImportStatus('completed');
-      
-      // 显示成功提示
-      setTimeout(() => {
-        Alert.alert('成功', `成功导入 ${importedData.length} 个知识点！`);
-        setImportStatus(null);
-        setImportProgress(0);
-      }, 500);
-      
-    } catch (error) {
-      console.error('导入失败:', error);
-      setImportStatus('error');
-      Alert.alert('错误', `导入失败：${error.message}`);
-      setImportStatus(null);
-    }
-  };
-  
-  // 执行文件夹导入操作
-  const performFolderImport = async (folderMap) => {
-    try {
-      console.log('=== 开始执行文件夹导入 ===');
-      console.log('文件夹数量:', folderMap.size);
-      
-      setImportProgress(90);
-      
-      // 使用函数式更新确保获取最新的状态
-      setKnowledgePoints(prevPoints => {
-        console.log('当前知识点数量:', prevPoints.length);
-        
-        let newPoints;
-        const folderKnowledgePoints = [];
-        let index = 0;
-        
-        // 为每个文件夹创建一个知识点
-        folderMap.forEach((files, folderName) => {
-          folderKnowledgePoints.push({
-            id: Date.now() + index,
-            name: folderName,
-            description: `从文件夹 ${folderName} 导入的知识点`,
-            category: '导入知识',
-            tags: ['导入', '文件夹'],
-            fileCount: files.length,
-            icon: files.length > 1 ? 'folder' : 'file-document',
-            department: department,
-            profession: profession,
-            section: '',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            files: files.map((file, fileIndex) => ({
-              id: Date.now() + index * 1000 + fileIndex,
-              name: file.name,
-              type: file.type.split('/')[1] || 'file',
-              size: formatFileSize(file.size),
-              date: today
-            }))
-          });
-          index++;
-        });
-        
-        if (importMode === 'full') {
-          // 全量导入：覆盖所有数据
-          newPoints = folderKnowledgePoints;
-          console.log('全量导入模式，新知识点数量:', newPoints.length);
-        } else {
-          // 增量导入：合并数据
-          newPoints = [...prevPoints, ...folderKnowledgePoints];
-          console.log('增量导入模式，合并后知识点数量:', newPoints.length);
-        }
-        
-        console.log('准备更新状态...');
-        console.log('新知识点列表:', newPoints.slice(-folderKnowledgePoints.length)); // 只显示新添加的
-        
-        // 异步保存数据
-        saveKnowledgePoints(newPoints).then(() => {
-          console.log('数据已保存到存储');
-          
-          // 保存每个知识点的文件到存储
-          folderKnowledgePoints.forEach(point => {
-            if (point.files && point.files.length > 0) {
-              StorageManager.saveFilesForKnowledgePoint(point.id, point.files).then(() => {
-                console.log(`知识点 ${point.name} 的文件已保存到存储`);
+              files: [],
+            };
+            let savedPoint = null;
+            const uploadedFiles = [];
+            try {
+              savedPoint = await createSectionKnowledgePoint(basePoint, {
+                profession: profName,
+                section: sectName,
               });
+              const failedFileNames = [];
+              for (const file of folderFiles) {
+                try {
+                  const result = await FileAPI.uploadFile(file, {
+                    knowledgePointId: savedPoint.id,
+                    visibility: savedPoint.visibility || 'department',
+                    tags: ['导入', '文件夹'],
+                  });
+                  if (result?.file) {
+                    uploadedFiles.push(normalizeRemoteSearchFile(result.file));
+                    uploadedCount += 1;
+                  }
+                } catch (error) {
+                  failedFileNames.push(file.name || '未命名文件');
+                }
+                processedCount += 1;
+                setImportProgress(20 + Math.round((processedCount / files.length) * 72));
+              }
+              if (uploadedFiles.length === 0 && failedFileNames.length > 0) {
+                throw new Error(`文件上传失败：${failedFileNames.join('、')}`);
+              }
+              if (failedFileNames.length > 0) {
+                failedFolders.push(`${folderName}（${failedFileNames.length} 个文件失败）`);
+              }
+              createdPoints.push({
+                ...savedPoint,
+                files: uploadedFiles,
+                fileCount: uploadedFiles.length,
+                updatedAt: new Date().toISOString(),
+              });
+            } catch (error) {
+              failedFolders.push(folderName);
+              if (savedPoint?.remote && uploadedFiles.length === 0) {
+                await deleteSectionKnowledgePoint(savedPoint).catch(() => {});
+              }
             }
-          });
-        });
-        
-        console.log('状态已更新');
-        return newPoints;
-      });
-      
-      setImportProgress(100);
-      setImportStatus('completed');
-      
-      // 显示成功提示
-      setTimeout(() => {
-        Alert.alert('成功', `成功导入 ${folderMap.size} 个知识点！`);
-        setImportStatus(null);
-        setImportProgress(0);
-      }, 500);
-      
-    } catch (error) {
-      console.error('导入失败:', error);
-      setImportStatus('error');
-      Alert.alert('错误', `导入失败：${error.message}`);
-      setImportStatus(null);
-    }
-  };
-  
-  // 打开导入导出模态框
-  const openImportExportModal = () => {
-    setShowImportExportModal(true);
-    setImportExportMode('import');
-  };
-  
-  // 关闭导入导出模态框
-  const closeImportExportModal = () => {
-    setShowImportExportModal(false);
-    // 重置状态
-    setImportStatus(null);
-    setExportStatus(null);
-    setImportProgress(0);
-    setExportProgress(0);
-    setImportErrors([]);
-    setSelectedExportKnowledgePoints([]);
-  };
-  
-  // 切换知识点导出选择状态
-  const toggleExportKnowledgePoint = (pointId) => {
-    setSelectedExportKnowledgePoints(prev => {
-      if (prev.includes(pointId)) {
-        return prev.filter(id => id !== pointId);
-      } else {
-        return [...prev, pointId];
-      }
-    });
-  };
-  
+          }
 
-  
-  // 检查知识点是否被选择导出
-  const isExportKnowledgePointSelected = (pointId) => {
-    return selectedExportKnowledgePoints.includes(pointId);
-  };
-  
-  // 标签相关函数
-  const addTag = () => {
-    if (tagInput.trim()) {
-      setTags(prev => [...prev, tagInput.trim()]);
-      setTagInput('');
-    }
-  };
-  
-  const removeTag = (tag) => {
-    setTags(prev => prev.filter(t => t !== tag));
-  };
-  
-  const saveTags = () => {
-    // 保存标签逻辑
-    setShowTagModal(false);
-  };
-  
-  const toggleTagSelection = (tag) => {
-    setSelectedTags(prev => {
-      if (prev.includes(tag)) {
-        return prev.filter(t => t !== tag);
-      } else {
-        return [...prev, tag];
-      }
-    });
-  };
-  
-  const clearTagFilter = () => {
-    setSelectedTags([]);
-  };
-  
-  const applyTagFilter = () => {
-    // 应用标签筛选逻辑
-    setShowTagFilter(false);
-  };
-  
-  // 处理文件上传
-  const handleFileUpload = (file) => {
-    // 这里将实现文件上传和处理逻辑
-    Alert.alert('文件上传', '文件上传功能开发中');
-  };
-  
-  // 检查文件格式兼容性
-  const checkFileFormatCompatibility = (fileName) => {
-    const supportedFormats = ['.pdf', '.docx', '.md', '.csv', '.xlsx'];
-    const fileExtension = fileName.toLowerCase().substring(fileName.lastIndexOf('.'));
-    return supportedFormats.includes(fileExtension);
-  };
-  
-  // 验证导入数据完整性
-  const validateImportData = (data) => {
-    const errors = [];
-    if (!data || data.length === 0) {
-      errors.push('导入数据为空');
-    }
-    // 这里可以添加更多数据完整性校验逻辑
-    return {
-      isValid: errors.length === 0,
-      errors
+          if (createdPoints.length === 0) throw new Error(`文件夹导入失败：${failedFolders.join('、') || '没有文件上传成功'}`);
+          updateKPs(prev => [...createdPoints, ...prev.filter((item) => !createdPoints.some((point) => String(point.id) === String(item.id)))]);
+          setImportProgress(100); setImportStatus('completed');
+          setTimeout(()=>{Alert.alert('成功',`已导入 ${createdPoints.length} 个文件夹、${uploadedCount} 个文件${failedFolders.length?`，${failedFolders.length} 个文件夹失败`:''}`);setImportStatus(null);setImportProgress(0);setShowImportExportModal(false);},500);
+          return;
+        }
+
+        setImportProgress(90);
+        const fkps = []; let idx=0;
+        fm.forEach((fl,fn)=>{fkps.push({id:Date.now()+idx,name:fn,description:`从文件夹 ${fn} 导入的资料`,category,tags:['导入','文件夹'],fileCount:fl.length,icon:fl.length>1?'folder':'file-document',department,profession:profName,section:'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),files:fl.map((f,fi)=>({id:Date.now()+idx*1000+fi,name:f.name,type:f.type.split('/')[1]||'file',size:formatFileSize(f.size),date:today}))});idx++;});
+        updateKPs(prev=>importMode==='full'?fkps:[...prev,...fkps]);
+        fkps.forEach(p=>{if(p.files?.length)StorageManager.saveFilesForKnowledgePoint(p.id,p.files);});
+        setImportProgress(100); setImportStatus('completed');
+        setTimeout(()=>{Alert.alert('成功',`成功导入 ${fm.size} 个文件夹到「${getCategoryLabel(category)}」！`);setImportStatus(null);setImportProgress(0);},500);
+      } catch(er){setImportStatus('error');Alert.alert('错误',`导入失败：${er.message}`);setImportStatus(null);}
     };
-  };
-  
-  // 打开文件选择器
-  const openFileSelector = () => {
-    console.log('=== Opening real file selector ===');
-    
-    // 首先测试基本的document操作
-    console.log('Testing basic document operations...');
-    console.log('document exists:', typeof document !== 'undefined');
-    console.log('document.body exists:', typeof document.body !== 'undefined');
-    console.log('document.createElement exists:', typeof document.createElement === 'function');
-    console.log('document.body.appendChild exists:', typeof document.body.appendChild === 'function');
-    
-    try {
-      // 简化的文件输入元素创建
-      console.log('Creating minimal file input element...');
-      const fileInput = document.createElement('input');
-      console.log('File input created:', fileInput);
-      
-      // 设置基本属性
-      fileInput.type = 'file';
-      console.log('File input type set to:', fileInput.type);
-      
-      // 不要设置样式，让浏览器使用默认样式
-      // 这样可以确保元素是可见的，便于调试
-      console.log('File input created without hidden styles for debugging');
-      
-      // 添加到文档的可见位置
-      console.log('Adding file input to document body...');
-      document.body.appendChild(fileInput);
-      console.log('File input added to document at:', fileInput.offsetLeft, fileInput.offsetTop);
-      
-      // 处理文件选择
-      console.log('Setting up onchange event handler...');
-      fileInput.onchange = function(event) {
-        console.log('=== File input onchange event triggered ===');
-        console.log('Event object:', event);
-        console.log('Event target:', event.target);
-        
-        try {
-          const files = event.target.files;
-          console.log('Files property:', files);
-          console.log('Number of files:', files ? files.length : 0);
-          
-          if (files && files.length > 0) {
-            console.log('=== Processing selected files ===');
-            console.log('Files array:', Array.from(files));
-            processFiles(Array.from(files));
-          } else {
-            console.log('No files selected');
-            Alert.alert('提示', '请选择至少一个文件');
-          }
-        } catch (processError) {
-          console.error('Error processing files:', processError);
-          Alert.alert('错误', '处理文件时发生错误');
-        } finally {
-          // 清理
-          if (fileInput && fileInput.parentNode) {
-            fileInput.parentNode.removeChild(fileInput);
-            console.log('File input removed from document');
-          }
-        }
-      };
-      
-      // 直接触发点击，不使用setTimeout
-      console.log('Directly triggering click on file input...');
-      try {
-        console.log('Attempting to call fileInput.click()...');
-        fileInput.click();
-        console.log('fileInput.click() called successfully');
-        console.log('File selector dialog should now be visible');
-      } catch (clickError) {
-        console.error('Error calling fileInput.click():', clickError);
-        console.error('Click error stack:', clickError.stack);
-        
-        // 清理
-        if (fileInput && fileInput.parentNode) {
-          fileInput.parentNode.removeChild(fileInput);
-        }
-        
-        // 显示错误信息
-        Alert.alert('错误', '无法打开文件选择器。错误: ' + (clickError.message || 'Unknown error'));
-      }
-      
-    } catch (error) {
-      console.error('Error in openFileSelector:', error);
-      console.error('Error stack:', error.stack);
-      Alert.alert('错误', '无法打开文件选择器，请确保您在电脑端使用此功能。错误: ' + (error.message || 'Unknown error'));
-    }
-  };
-  
-  // 打开文件夹选择器
-  const openFolderSelector = () => {
-    console.log('=== Opening real folder selector ===');
-    try {
-      // 创建真实的文件夹输入元素
-      const folderInput = document.createElement('input');
-      folderInput.type = 'file';
-      folderInput.webkitdirectory = 'true';
-      folderInput.directory = 'true';
-      folderInput.style.position = 'fixed';
-      folderInput.style.top = '-100px';
-      folderInput.style.left = '-100px';
-      folderInput.style.opacity = '0';
-      folderInput.style.pointerEvents = 'auto';
-      
-      console.log('Folder input created:', folderInput);
-      console.log('Folder input configuration:', {
-        type: folderInput.type,
-        webkitdirectory: folderInput.webkitdirectory,
-        directory: folderInput.directory
-      });
-      
-      // 添加到文档
-      document.body.appendChild(folderInput);
-      console.log('Folder input added to document');
-      
-      // 处理文件夹选择
-      folderInput.onchange = function(event) {
-        console.log('=== Folder input onchange event ===');
-        console.log('Event:', event);
-        const files = event.target.files;
-        console.log('Selected folder files:', files);
-        console.log('Folder file count:', files ? files.length : 0);
-        
-        if (files && files.length > 0) {
-          console.log('=== Processing folder files ===');
-          console.log('Folder files array:', Array.from(files));
-          processFiles(Array.from(files));
-        } else {
-          console.log('No folder selected');
-          Alert.alert('提示', '请选择至少一个文件夹');
-        }
-        
-        // 清理
-        document.body.removeChild(folderInput);
-        console.log('Folder input removed');
-      };
-      
-      // 触发点击
-      console.log('Triggering click on folder input...');
-      setTimeout(() => {
-        try {
-          folderInput.click();
-          console.log('Folder input click triggered successfully');
-          console.log('Folder selector dialog should be open');
-          console.log('This should allow selecting entire folders');
-        } catch (clickError) {
-          console.error('Error triggering folder input click:', clickError);
-          Alert.alert('错误', '无法打开文件夹选择器，请确保您在电脑端使用此功能');
-          document.body.removeChild(folderInput);
-        }
-      }, 100);
-      
-    } catch (error) {
-      console.error('Error in openFolderSelector:', error);
-      Alert.alert('错误', '无法打开文件夹选择器，请确保您在电脑端使用此功能');
-    }
-  };
-  
-  // 处理文件
-  const processFiles = (files) => {
-    // 检查文件格式兼容性
-    const incompatibleFiles = files.filter(file => !checkFileFormatCompatibility(file.name));
-    if (incompatibleFiles.length > 0) {
-      setImportStatus('error');
-      setImportErrors([`以下文件格式不支持: ${incompatibleFiles.map(f => f.name).join(', ')}`]);
-      setTimeout(() => {
-        closeImportExportModal();
-      }, 2000);
-      return;
-    }
-    
-    // 开始导入过程
-    setImportStatus('validating');
-    setImportProgress(30);
-    setTimeout(() => {
-      setImportStatus('processing');
-      setImportProgress(70);
-      setTimeout(() => {
-        setImportStatus('completed');
-        setImportProgress(100);
-        setTimeout(() => {
-          // 自动创建新知识点
-          const newKnowledgePoint = {
-            id: Date.now(),
-            name: '导入的知识点',
-            description: '从文件导入创建的知识点',
-            category: '导入知识',
-            tags: ['导入', '文件'],
-            fileCount: files.length,
-            icon: files.length > 1 ? 'folder' : 'file-document',
-            department: department,
-            createdAt: today,
-            updatedAt: today,
-            files: files.map((file, index) => ({
-              id: Date.now() + index,
-              name: file.name,
-              type: file.type.split('/')[1] || 'file',
-              size: formatFileSize(file.size),
-              date: today
-            }))
-          };
-          updateKnowledgePoints(prevPoints => [...prevPoints, newKnowledgePoint]);
-          Alert.alert('导入成功', `已成功导入 ${files.length} 个文件并创建了新知识点`);
-          closeImportExportModal();
-        }, 1000);
-      }, 2000);
-    }, 1500);
-  };
-  
-  // 格式化文件大小
-  const formatFileSize = (bytes) => {
-    if (bytes < 1024) return bytes + 'B';
-    else if (bytes < 1048576) return (bytes / 1024).toFixed(1) + 'KB';
-    else return (bytes / 1048576).toFixed(1) + 'MB';
-  };
-  
-  // 生成当前日期
-  const today = new Date().toISOString().split('T')[0];
-  const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
-  
-  // 处理批量导出
-  const handleExport = () => {
-    // 确保导出的数据包含标签字段
-    const exportData = selectedExportKnowledgePoints.map(id => {
-      const point = knowledgePoints.find(p => p.id === id);
-      return {
-        ...point,
-        tags: point.tags || []
-      };
-    });
-    Alert.alert('批量导出', `已准备导出 ${exportData.length} 个知识点，包含标签信息`);
-  };
-  
-  // 获取知识点状态
-  const getPointStatus = (point) => {
-    if (point.createdAt === today) {
-      return 'new';
-    } else if (point.updatedAt === today && point.createdAt !== today) {
-      return 'updated';
-    }
-    return null;
-  };
-  
-  // 知识点数据
-  const [knowledgePoints, setKnowledgePoints] = useState([]);
-
-  // 保存知识点数据到存储
-  const saveKnowledgePoints = React.useCallback(async (points) => {
-    try {
-      console.log('开始保存知识点数据:', points);
-      const jsonValue = JSON.stringify(points);
-      // 使用 department 的 name 属性作为存储键的一部分
-      const departmentName = typeof department === 'string' ? department : department.name;
-      console.log('使用存储键:', `knowledgePoints_${departmentName}`);
-      if (Platform.OS === 'web') {
-        // Web平台使用localStorage
-        try {
-          localStorage.setItem(`knowledgePoints_${departmentName}`, jsonValue);
-          console.log('localStorage保存成功', `knowledgePoints_${departmentName}`);
-        } catch (localStorageError) {
-          console.error('localStorage操作失败:', localStorageError);
-        }
-      } else {
-        // 移动平台使用AsyncStorage
-        if (AsyncStorage) {
-          try {
-            await AsyncStorage.setItem(`knowledgePoints_${departmentName}`, jsonValue);
-            console.log('AsyncStorage保存成功', `knowledgePoints_${departmentName}`);
-          } catch (asyncStorageError) {
-            console.log('AsyncStorage操作失败');
-          }
-        } else {
-          console.warn('AsyncStorage 未可用，无法保存数据');
-        }
-      }
-      console.log('知识点数据保存操作完成', `knowledgePoints_${departmentName}`);
-    } catch (e) {
-      console.error('保存知识点数据失败:', e);
-    }
-  }, [department]);
-
-  // 从存储加载知识点数据
-  const loadKnowledgePoints = React.useCallback(async () => {
-    // 开始加载动画
-    setIsLoading(true);
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(loadingAnimation, {
-          toValue: 1,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-        Animated.timing(loadingAnimation, {
-          toValue: 0,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-      ])
-    ).start();
-    
-    try {
-      let jsonValue;
-      // 使用 department 的 name 属性作为存储键的一部分
-      const departmentName = typeof department === 'string' ? department : department.name;
-      if (Platform.OS === 'web') {
-        // Web平台使用localStorage
-        try {
-          jsonValue = localStorage.getItem(`knowledgePoints_${departmentName}`);
-        } catch (localStorageError) {
-          console.error('localStorage操作失败，使用默认数据:', localStorageError);
-          jsonValue = null;
-        }
-      } else {
-        // 移动平台使用AsyncStorage
-        if (AsyncStorage) {
-          try {
-            jsonValue = await AsyncStorage.getItem(`knowledgePoints_${departmentName}`);
-          } catch (asyncStorageError) {
-            console.log('AsyncStorage操作失败，使用默认数据');
-            jsonValue = null;
-          }
-        } else {
-          console.warn('AsyncStorage 未可用，使用默认数据');
-          jsonValue = null;
-        }
-      }
-      
-      if (jsonValue !== null) {
-        const parsedData = JSON.parse(jsonValue);
-        setKnowledgePoints(parsedData);
-        const departmentName = typeof department === 'string' ? department : department.name;
-        console.log('知识点数据已加载', `knowledgePoints_${departmentName}`);
-      } else {
-        // 初始默认数据
-        const defaultPoints = [
-          { id: 1, name: '设备维护', description: '设备日常维护和故障处理', fileCount: 8, icon: 'wrench', department: department, category: '设备', tags: ['维护', '故障'], createdAt: today, updatedAt: today, files: [
-            { id: 1, name: '设备维护手册.pdf', type: 'pdf', size: '4.2MB', date: '2024-01-12' },
-            { id: 2, name: '常见故障处理方法.docx', type: 'document', size: '2.8MB', date: '2024-01-10' },
-            { id: 3, name: '定期维护计划.md', type: 'markdown', size: '0.8MB', date: '2024-01-08' }
-          ]},
-          { id: 2, name: '工艺流程', description: '详细的生产工艺流程说明', fileCount: 3, icon: 'flow-chart', department: department, category: '工艺', tags: ['流程', '工艺'], createdAt: yesterday, updatedAt: today, files: [
-            { id: 1, name: '工艺流程说明.pdf', type: 'pdf', size: '3.5MB', date: '2024-01-15' },
-            { id: 2, name: '工艺流程图表.docx', type: 'document', size: '2.2MB', date: '2024-01-12' },
-            { id: 3, name: '流程优化建议.md', type: 'markdown', size: '0.9MB', date: '2024-01-10' }
-          ]},
-          { id: 3, name: '质量标准', description: '产品质量检验标准和方法', fileCount: 6, icon: 'check-circle', department: department, category: '质量', tags: ['质量', '标准'], createdAt: yesterday, updatedAt: yesterday, files: [] },
-          { id: 4, name: '应急处理', description: '突发事件的应急处理方案', fileCount: 4, icon: 'alert-circle', department: department, category: '应急', tags: ['应急', '安全'], createdAt: today, updatedAt: today, files: [] },
-          { id: 5, name: '技术参数', description: '各类设备和工艺的技术参数', fileCount: 7, icon: 'cog', department: department, category: '设备', tags: ['技术', '参数'], createdAt: yesterday, updatedAt: yesterday, files: [] },
-        ];
-        setKnowledgePoints(defaultPoints);
-        saveKnowledgePoints(defaultPoints);
-      }
-    } catch (e) {
-      console.error('加载知识点数据失败:', e);
-    } finally {
-      // 停止加载动画
-      setIsLoading(false);
-      loadingAnimation.stopAnimation();
-    }
-  }, [department, saveKnowledgePoints, loadingAnimation]);
-
-  // 包装setKnowledgePoints以自动保存
-  const updateKnowledgePoints = (newPoints) => {
-    // 计算新的知识点数据
-    let newPointsArray;
-    if (typeof newPoints === 'function') {
-      // 如果 newPoints 是函数，先计算出结果
-      newPointsArray = newPoints(knowledgePoints);
-    } else {
-      // 如果 newPoints 是数组，直接使用
-      newPointsArray = newPoints;
-    }
-    
-    // 先更新状态
-    setKnowledgePoints(newPointsArray);
-    // 然后保存数据
-    saveKnowledgePoints(newPointsArray);
-  };
-  
-  // 更新单个知识点
-  const handleUpdateKnowledgePoint = (updatedKnowledgePoint) => {
-    updateKnowledgePoints(prevPoints => 
-      prevPoints.map(point => 
-        point.id === updatedKnowledgePoint.id ? updatedKnowledgePoint : point
-      )
-    );
+    fi.click();
   };
 
-  // 组件挂载时和 department 变化时加载数据
-  useEffect(() => {
-    loadKnowledgePoints();
-  }, [department, loadKnowledgePoints]);
-
-  // 检查用户权限
-  const isUserSection = userSection === department;
-  
-  // 过滤知识点
-  const filteredKnowledgePoints = knowledgePoints.filter(point => {
-    // 搜索关键词过滤
-    const matchesSearch = !searchKeyword.trim() || (
-      () => {
-        const query = searchKeyword.toLowerCase();
-        return (
-          point.name.toLowerCase().includes(query) ||
-          point.description.toLowerCase().includes(query) ||
-          point.category.toLowerCase().includes(query)
-        );
+  // ---- Export logic ----
+  const readExportFile = async (file) => {
+    if(Platform.OS==='web'&&file?.sourceFile)return{data:file.sourceFile,options:{}};
+    if(!file?.uri)return null;
+    if(Platform.OS==='web'){const resp=await fetch(file.uri);if(!resp.ok)throw new Error(`无法读取 ${file.name}`);return{data:await resp.blob(),options:{}};}
+    const b64=await FileSystem.readAsStringAsync(file.uri,{encoding:FileSystem.EncodingType.Base64});return{data:b64,options:{base64:true}};
+  };
+  const getExportPoints = () => exportScope==='all'?knowledgePoints:knowledgePoints.filter(p=>selectedExportKnowledgePoints.includes(p.id));
+  const toggleExpSel = (pid) => setSelectedExportKnowledgePoints(prev=>prev.includes(pid)?prev.filter(id=>id!==pid):[...prev,pid]);
+  const isExpSel = (pid) => selectedExportKnowledgePoints.includes(pid);
+  const exportPkg = async () => {
+    const eps = getExportPoints();
+    if(eps.length===0){Alert.alert('请选择资料','请至少选择一个文件夹进行打包');return;}
+    setExportStatus('processing');setExportProgress(4);setExportResult(null);
+    try{
+      const zip=new JSZip();const et=new Date();const pn=`${sanitizePkg(profName)}-${sanitizePkg(sectName)}-资料包-${et.toISOString().slice(0,10)}.zip`;
+      const mf={profession:profName,section:sectName,exportedAt:et.toISOString(),groupCount:eps.length,groups:[]};
+      let rfc=0,ifc=0,ufc=0;
+      zip.file('导出说明.txt',[`${profName} / ${sectName} 资料包`,`导出时间：${et.toLocaleString('zh-CN')}`,'目录结构：每个文件夹包含资料信息、可读取的原文件'].join('\n'));
+      for(let pi=0;pi<eps.length;pi+=1){
+        const p=eps[pi];const pfn=`${String(pi+1).padStart(2,'0')}-${sanitizePkg(p.name)}`;const pf=zip.folder(pfn);
+        const fls=getFilesForPoint(p,todayStr);const pm={id:p.id,name:p.name,description:p.description||'',category:p.category||'',tags:p.tags||[],createdAt:p.createdAt||'',updatedAt:p.updatedAt||'',files:[]};
+        for(let fi=0;fi<fls.length;fi+=1){
+          const f=fls[fi];const sfn=`${String(fi+1).padStart(2,'0')}-${sanitizePkg(f.name,`文件-${fi+1}`)}`;rfc+=1;let avail=false;
+          try{const ef=await readExportFile(f);if(ef){pf.file(`原文件/${sfn}`,ef.data,ef.options);ifc+=1;avail=true;}}catch(fer){avail=false;}
+          if(!avail){ufc+=1;pf.file(`缺失原文件说明/${sfn}.txt`,`原型数据只保存了文件索引，未保存该文件的二进制内容。\n文件名：${f.name}\n记录大小：${f.size||'未知'}\n记录日期：${f.date||'未知'}`);}
+          pm.files.push({name:f.name,type:f.type||'',size:f.size||'',date:f.date||'',originalIncluded:avail});
+        }
+        pf.file('资料信息.json',JSON.stringify(pm,null,2));mf.groups.push(pm);
+        setExportProgress(Math.min(58,8+Math.round(((pi+1)/eps.length)*50)));
       }
-    )();
-    
-    return matchesSearch;
-  }).sort((a, b) => {
-    // 新创建的知识点优先显示在顶部
-    const aIsNew = a.name === '新知识点' && a.description === '请编辑知识点描述';
-    const bIsNew = b.name === '新知识点' && b.description === '请编辑知识点描述';
-    
-    if (aIsNew && !bIsNew) return -1;
-    if (!aIsNew && bIsNew) return 1;
-    
-    //然后按原有排序规则
+      zip.file('资料目录.json',JSON.stringify(mf,null,2));
+      if(Platform.OS==='web'){
+        const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}},({percent})=>setExportProgress(58+Math.round(percent*0.4)));
+        const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=pn;document.body.appendChild(a);a.click();a.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),1500);
+        setExportResult({platform:'web',fileName:pn,message:`已提交到浏览器下载，文件名：${pn}`,includedFileCount:ifc,requestedFileCount:rfc,unavailableFileCount:ufc});
+      }else{
+        const b64=await zip.generateAsync({type:'base64',compression:'DEFLATE',compressionOptions:{level:6}},({percent})=>setExportProgress(58+Math.round(percent*0.4)));
+        if(!FileSystem.cacheDirectory)throw new Error('无法访问手机临时存储目录');
+        const fu=`${FileSystem.cacheDirectory}${pn}`;await FileSystem.writeAsStringAsync(fu,b64,{encoding:FileSystem.EncodingType.Base64});
+        const sa=await Sharing.isAvailableAsync();if(!sa)throw new Error('当前设备不支持系统分享');
+        setExportResult({platform:Platform.OS,fileName:pn,message:'资料包已生成，正在打开系统分享面板',includedFileCount:ifc,requestedFileCount:rfc,unavailableFileCount:ufc,fileUri:fu});
+        await Sharing.shareAsync(fu,{mimeType:'application/zip',dialogTitle:'保存或分享资料包',UTI:'com.pkware.zip-archive'});
+      }
+      setExportProgress(100);setExportStatus('completed');
+    }catch(er){setExportStatus('error');setExportResult({platform:Platform.OS,fileName:'',message:er.message||'资料包生成失败'});}
+  };
+
+  // Tag
+  const addTag = () => { if(tagInput.trim()){setTags(prev=>[...prev,tagInput.trim()]);setTagInput('');} };
+  const removeTag = (t) => setTags(prev=>prev.filter(x=>x!==t));
+  const saveTags = () => { setShowTagModal(false); };
+  const toggleTagSel = (t) => setSelectedTags(prev=>prev.includes(t)?prev.filter(x=>x!==t):[...prev,t]);
+  const clearTagFilter = () => setSelectedTags([]);
+  const applyTagFilter = () => { setShowTagFilter(false); };
+
+  const vfl = vw >= 720 ? 4 : 3;
+  const isSearching = !!searchKeyword.trim();
+  const selectedBookmarkCat = activeCategory || bookmarkCats[activeBookmarkIndex] || bookmarkCats[0] || SYSTEM_CATEGORY;
+  const selectedBookmarkMeta = getSectionCatMeta(selectedBookmarkCat);
+  const selectedBookmarkLabel = getCategoryLabel(selectedBookmarkCat);
+  const bookmarkTrackY = Animated.multiply(bookmarkScrollY, -1);
+
+  const manageActions = [
+    canCreateGroup ? { id:'add', title:'新建文件夹', caption:`添加到「${selectedBookmarkLabel}」`, icon:'folder-plus-outline' } : null,
+    canImportFiles ? { id:'import', title:'导入为文件夹', caption:`加入「${selectedBookmarkLabel}」`, icon:'folder-upload-outline' } : null,
+  ].filter(Boolean);
+
+  const sortLabel = sortBy === 'name' ? '名称' : sortBy === 'recent' ? '最近' : '文件';
+  const cycleSort = () => {
     if (sortBy === 'name') {
-      return sortOrder === 'asc' 
-        ? a.name.localeCompare(b.name)
-        : b.name.localeCompare(a.name);
-    } else if (sortBy === 'files') {
-      return sortOrder === 'asc' 
-        ? a.fileCount - b.fileCount
-        : b.fileCount - a.fileCount;
+      setSortBy('recent');
+      setSortOrder('desc');
     } else if (sortBy === 'recent') {
-      return sortOrder === 'asc' 
-        ? new Date(a.updatedAt) - new Date(b.updatedAt)
-        : new Date(b.updatedAt) - new Date(a.updatedAt);
+      setSortBy('files');
+      setSortOrder('desc');
+    } else {
+      setSortBy('name');
+      setSortOrder('asc');
     }
-    return 0;
-  });
-
-
-  // 获取专业对应的颜色
-  const getColorForProfession = (name) => {
-    const colorMap = {
-      '生产技术': '#3498DB',
-      '应急指挥': '#EF4444',
-      '机电设备': '#2ECC71',
-      '一通三防': '#F59E0B',
-      '地测防治水': '#8B5CF6',
-      '安全监管': '#EC4899'
-    };
-    return colorMap[name] || '#3498DB';
   };
-
-  // 启动动画
-  useEffect(() => {
-    Animated.sequence([
-      Animated.parallel([
-        Animated.timing(headerOpacity, {
-          toValue: 1,
-          duration: 600,
-          useNativeDriver: true,
+  const wheelNudgeStyle = {
+    transform: [
+      {
+        translateY: wheelNudgeAnim.interpolate({
+          inputRange: [-1, 0, 1],
+          outputRange: [-4, 0, 4],
         }),
-        Animated.timing(headerTranslateY, {
-          toValue: 0,
-          duration: 600,
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.parallel([
-        Animated.timing(actionsOpacity, {
-          toValue: 1,
-          duration: 500,
-          useNativeDriver: true,
-        }),
-        Animated.timing(actionsTranslateY, {
-          toValue: 0,
-          duration: 500,
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.parallel([
-        Animated.timing(filesOpacity, {
-          toValue: 1,
-          duration: 500,
-          useNativeDriver: true,
-        }),
-        Animated.timing(filesTranslateY, {
-          toValue: 0,
-          duration: 500,
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.parallel([
-        Animated.timing(activityOpacity, {
-          toValue: 1,
-          duration: 500,
-          useNativeDriver: true,
-        }),
-        Animated.timing(activityTranslateY, {
-          toValue: 0,
-          duration: 500,
-          useNativeDriver: true,
-        }),
-      ]),
-    ]).start();
-  }, [department]);
-
-  const professionColor = getColorForProfession(profession?.name);
-
+      },
+    ],
+  };
+  const wheelFiberTrackColor = colors.primaryDark;
+  const wheelSliderHeight = wheelEdgeState === 'at_edge' ? 26 : wheelEdgeState === 'near_edge' ? 32 : 38;
+  const wheelIndicatorGuideOffset = wheelIndicatorGuideY.interpolate({
+    inputRange: [-84, 0, 84],
+    outputRange: [-84, 0, 84],
+    extrapolate: 'clamp',
+  });
+  const wheelIndicatorStyle = {
+    opacity: wheelIndicatorOpacity,
+    shadowColor: wheelFiberTrackColor,
+    transform: [{ translateY: wheelIndicatorGuideOffset }],
+  };
+  const wheelSliderThumbStyle = {
+    height: wheelSliderHeight,
+    backgroundColor: wheelFiberTrackColor,
+    shadowColor: wheelFiberTrackColor,
+  };
+  const deleteBookmarkCount = (categoryGroups[deleteBookmarkDraft.name] || []).length;
+  const deleteBookmarkTargets = sectionCategories.filter((cat) => cat.name !== deleteBookmarkDraft.name);
+  const deleteBookmarkLabel = getCategoryLabel(deleteBookmarkDraft.name);
 
   return (
-    <View style={styles.container}>
-      {/* 顶部导航栏 */}
-      <View style={styles.topNavBar}>
-        <TouchableOpacity 
-          style={styles.backButton} 
-          onPress={onBack}
-        >
-          <MaterialCommunityIcons name="arrow-left" size={24} color="#1F2937" />
+    <View style={s.ct} onLayout={(e) => setContainerWidth(e.nativeEvent.layout.width)}>
+      {/* Top bar */}
+      <View style={[s.tb,{paddingTop:Platform.OS==='web'?12:insets.top+10}]}>
+        <TouchableOpacity style={s.tbBack} onPress={onBack} activeOpacity={0.72}>
+          <MaterialCommunityIcons name="chevron-left" size={22} color={colors.text} />
+          <Text style={s.tbBackLbl} numberOfLines={1}>{profName||'上级'}</Text>
         </TouchableOpacity>
-        <Text style={styles.topNavTitle}>{department} 资料室</Text>
-        <View style={styles.topNavRight}>
-          {/* 移除铃铛图标 */}
+        <View style={s.tbCenter}>
+          <Text style={s.tbEyebrow}>资料库 / {profName||'专业'}</Text>
+          <Text style={s.tbTitle}>{sectName}</Text>
         </View>
+        <TouchableOpacity style={s.tbSearch} onPress={()=>{setSearchExpanded(v=>!v);if(searchExpanded){setSearchQuery('');setSearchKeyword('');}}}>
+          <MaterialCommunityIcons name="magnify" size={22} color={colors.text} />
+        </TouchableOpacity>
       </View>
+
       {showVisualization ? (
-  /* 可视化视图 */
-  <View style={{ flex: 1, padding: 16 }}>
-    <InfoGraphicView items={knowledgePoints} />
-    <TouchableOpacity 
-    style={{ 
-        marginTop: 16, 
-        padding: 16, 
-      backgroundColor: '#3498DB', 
-      borderRadius: 12,
-        alignItems: 'center' 
-      }}
-      onPress={() => setShowVisualization(false)}
-    >
-      <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '600' }}>
-        返回列表
-      </Text>
-    </TouchableOpacity>
-  </View>
-) : (
-      <ScrollView 
-        style={styles.content} 
-        showsVerticalScrollIndicator={false}
-      >
-
-
-        {/* 权限标识 */}
-        <Animated.View 
-          style={[
-            styles.permissionSection, 
-            {
-              opacity: headerOpacity,
-              transform: [{ translateY: headerTranslateY }]
-            }
-          ]}
-        >
-          <View style={[styles.permissionBadge, { backgroundColor: professionColor + '10' }]}>
-            <Text style={[styles.permissionText, { color: professionColor }]}>
-              {isUserSection ? '本科室成员' : '其他科室成员'}
-            </Text>
-          </View>
-        </Animated.View>
-
-          {/* 搜索图标按钮 - 点击展开搜索框 */}
-          <TouchableOpacity
-            style={[styles.searchToggleButton, { borderColor: searchExpanded ? professionColor : '#E5E7EB' }]}
-            onPress={() => setSearchExpanded(!searchExpanded)}
-            activeOpacity={0.7}
-          >
-            <MaterialCommunityIcons
-              name="magnify"
-              size={22}
-              color={searchExpanded ? professionColor : '#6B7280'}
-            />
-          </TouchableOpacity>
-          
-
-
-          {/* 可展开的搜索框 */}
+        <View style={{flex:1,padding:16}}>
+          <InfoGraphicView items={knowledgePoints} />
+          <TouchableOpacity style={s.vizBack} onPress={()=>setShowVisualization(false)}><Text style={s.vizBackT}>返回列表</Text></TouchableOpacity>
+        </View>
+      ) : (
+        <View style={s.ws}>
+          {/* Search */}
           {searchExpanded && (
-            <Animated.View
-              style={[styles.searchExpandContainer, { borderColor: searchFocused ? professionColor : '#E5E7EB' }]}
-            >
-              <TextInput
-                style={[styles.searchInput, { color: '#111827' }]}
-                placeholder="搜索知识点..."
-                placeholderTextColor="#9CA3AF"
-                value={searchQuery}
-                onChangeText={(text) => {
-                  setSearchQuery(text);
-                  setSearchKeyword(text);
-                }}
-                onFocus={() => setSearchFocused(true)}
-                onBlur={() => {
-                  setSearchFocused(false);
-                  if (!searchQuery) setSearchExpanded(false);
-                }}
-                autoFocus
-              />
-              {searchQuery.length > 0 && (
-                <TouchableOpacity
-                  style={styles.clearSearchButton}
-                  onPress={() => {
-                    setSearchQuery('');
-                    setSearchKeyword('');
-                  }}
-                >
-                  <MaterialCommunityIcons name="close-circle" size={18} color="#9CA3AF" />
-                </TouchableOpacity>
-              )}
-            </Animated.View>
+            <View style={s.sr}><View style={[s.siw,{borderColor:searchFocused?colors.primary:colors.border}]}>
+              <TextInput style={s.si} placeholder="搜索资料..." placeholderTextColor={colors.textSecondary} value={searchQuery} onChangeText={t=>{setSearchQuery(t);setSearchKeyword(t);}} onFocus={()=>setSearchFocused(true)} onBlur={()=>setSearchFocused(false)} autoFocus />
+              {searchQuery.length>0 && <TouchableOpacity onPress={()=>{setSearchQuery('');setSearchKeyword('');}}><MaterialCommunityIcons name="close-circle" size={18} color={colors.textSecondary} /></TouchableOpacity>}
+            </View></View>
           )}
 
-          {/* 知识点操作按钮 */}
-          <Animated.View
-            style={[
-              styles.actionButtons,
-              {
-                opacity: actionsOpacity,
-                transform: [{ translateY: actionsTranslateY }]
-              }
-            ]}
-          >
-            {isUserSection && (
-            <>
-              <TouchableOpacity
-                style={[styles.actionButton, selectedTool === 'add' && styles.actionButtonActive]}
-                onPress={() => {
-                  setSelectedTool('add');
-                  const newKnowledgePoint = {
-                    id: Date.now(),
-                    name: '新知识点',
-                    description: '请编辑知识点描述',
-                    fileCount: 0,
-                    icon: 'star',
-                    department: department,
-                    category: '未分类',
-                    tags: [],
-                    createdAt: today,
-                    updatedAt: today,
-                    files: []
-                  };
-                  updateKnowledgePoints(prevPoints => [newKnowledgePoint, ...prevPoints]);
-                  Alert.alert('添加成功', '新知识点已创建并置于列表顶部');
-                  // 3秒后重置选中状态
-                  setTimeout(() => setSelectedTool(null), 3000);
-                }}
-                activeOpacity={0.9}
-                onPressIn={() => {
-                  // 按下时的缩放动画
-                  Animated.spring(scaleAnim, {
-                    toValue: 0.95,
-                    useNativeDriver: true,
-                  }).start();
-                }}
-                onPressOut={() => {
-                  // 松开时的恢复动画
-                  Animated.spring(scaleAnim, {
-                    toValue: 1,
-                    friction: 4,
-                    tension: 40,
-                    useNativeDriver: true,
-                  }).start();
-                }}
-              >
-                <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
-                  <MaterialCommunityIcons 
-                    name="plus" 
-                    size={20} 
-                    color={selectedTool === 'add' ? '#FFFFFF' : '#6B7280'} 
-                  />
-                  <Text style={[styles.actionButtonText, selectedTool === 'add' && styles.actionButtonTextActive]}>添加</Text>
-                </Animated.View>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.actionButton, selectedTool === 'delete' && styles.actionButtonActive]}
-                activeOpacity={0.9}
-                onPress={() => {
-                  setSelectedTool('delete');
-                  // 切换批量模式：第一次点击开启，第二次点击关闭
-                  toggleBatchMode();
-                  // 3 秒后重置选中状态
-                  setTimeout(() => setSelectedTool(null), 3000);
-                }}
-                onPressIn={() => {
-                  Animated.spring(scaleAnim, {
-                    toValue: 0.95,
-                    useNativeDriver: true,
-                  }).start();
-                }}
-                onPressOut={() => {
-                  Animated.spring(scaleAnim, {
-                    toValue: 1,
-                    friction: 4,
-                    tension: 40,
-                    useNativeDriver: true,
-                  }).start();
-                }}
-              >
-                <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
-                  <MaterialCommunityIcons
-                    name={isBatchMode ? "close" : "delete-outline"}
-                    size={20}
-                    color={selectedTool === 'delete' ? '#FFFFFF' : '#6B7280'}
-                  />
-                  <Text style={[styles.actionButtonText, selectedTool === 'delete' && styles.actionButtonTextActive]}>
-                    {isBatchMode ? '取消' : '删除'}
-                  </Text>
-                </Animated.View>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.actionButton, selectedTool === 'import' && styles.actionButtonActive]}
-                activeOpacity={0.9}
-                onPress={() => {
-                  if (Platform.OS === 'web') {
-                    // Web 端：触发文件选择
-                    handleImportFile();
-                  } else {
-                    setSelectedTool('import');
-                    Alert.alert('提示', '此功能仅在电脑端可用');
-                    // 3 秒后重置选中状态
-                    setTimeout(() => setSelectedTool(null), 3000);
-                  }
-                }}
-                onPressIn={() => {
-                  Animated.spring(scaleAnim, {
-                    toValue: 0.95,
-                    useNativeDriver: true,
-                  }).start();
-                }}
-                onPressOut={() => {
-                  Animated.spring(scaleAnim, {
-                    toValue: 1,
-                    friction: 4,
-                    tension: 40,
-                    useNativeDriver: true,
-                  }).start();
-                }}
-              >
-                <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
-                  <MaterialCommunityIcons 
-                    name="folder-upload" 
-                    size={20} 
-                    color={selectedTool === 'import' ? '#FFFFFF' : '#6B7280'} 
-                  />
-                  <Text style={[styles.actionButtonText, selectedTool === 'import' && styles.actionButtonTextActive]}>导入</Text>
-                </Animated.View>
-              </TouchableOpacity>
-            
-            {/* 图表可视化按钮 - 新增 */}
-            <TouchableOpacity
-           style={styles.actionButton}
-              activeOpacity={0.9}
-              onPress={() => setShowVisualization(true)}
-            >
-              <Animated.View>
-                <MaterialCommunityIcons 
-                  name="chart-bell-curve" 
-                  size={20} 
-               color="#6B7280" 
-                />
-                <Text style={styles.actionButtonText}>图表</Text>
-              </Animated.View>
-            </TouchableOpacity>
-            </>
-            )}
-          </Animated.View>
+          {/* Summary */}
+          <View style={s.su}>
+            <View style={[s.suIco,{backgroundColor:colors.primary+'16'}]}><MaterialCommunityIcons name="folder-open" size={20} color={colors.primary} /></View>
+            <Text style={s.suTxt} numberOfLines={1}>
+              {isSearching
+                ? `搜索 · ${filteredPoints.length} 个结果${remoteFileSearch.loading ? ' · 同步文件索引' : remoteFileSearch.files.length ? ` · 命中 ${remoteFileSearch.files.length} 个文件` : ''}`
+                : `${selectedBookmarkLabel} · ${filteredPoints.length} 个文件夹 · ${filteredFileCount} 份文件`}
+            </Text>
+            {remoteFileSearch.loading ? <ActivityIndicator size="small" color={colors.primary} /> : null}
+          </View>
 
-        {/* 加载动效 */}
-        {isLoading && (
-          <View style={styles.loadingContainer}>
-            <Animated.View
-              style={[
-                styles.loadingIndicator,
-                {
-                  transform: [
+          {/* Main: bookmark bar with scroll-to-select + content */}
+          <View style={s.dl}>
+            <View style={[s.bb, { width: bookmarkW, backgroundColor: colors.surfaceSoft }]}>
+              {/* Bookmark wheel */}
+              <View style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+                <Animated.View
+                  style={[
+                    s.wheelSelectedSlot,
                     {
-                      rotate: loadingAnimation.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: ['0deg', '360deg'],
-                      }),
+                      top: 13,
+                      height: BK_H - 26,
+                      borderColor: colors.borderSoft,
+                      backgroundColor: 'rgba(255,255,255,0.62)',
                     },
-                  ],
-                },
-              ]}
-            >
-              <MaterialCommunityIcons name="cog" size={40} color={professionColor} />
-            </Animated.View>
-            <Text style={styles.loadingText}>加载中...</Text>
-          </View>
-        )}
-        
-        {/* 知识点列表 */}
-        {!isLoading && (
-        <Animated.View
-         style={[
-           styles.filesSection,
-           {
-             opacity: filesOpacity,
-             transform: [{ translateY: filesTranslateY }]
-           }
-         ]}
-       >
-         <View style={styles.basketHeader}>
-           <View style={styles.basketTitleContainer}>
-             <View style={styles.basketTitleDot} />
-             <Text style={styles.basketTitle}>知识篮子</Text>
-           </View>
-                     
-           {/* 删除按钮 - 与知识篮子同一水平 */}
-           {showDeleteButton && (
-             <TouchableOpacity
-               style={[styles.containerDeleteButton, { marginLeft: 'auto', marginRight: 12 }]}
-               activeOpacity={0.8}
-               onPress={() => {
-                 console.log('=== 点击容器右上角删除按钮 ===');
-                 if (selectedPoints.length === 0) {
-                   // 如果没有选中任何知识点，退出批量模式
-                   console.log('未选中任何知识点，退出批量模式');
-                   toggleBatchMode();
-                 } else {
-                   // 有选中的知识点，执行删除
-                   console.log('删除选中的知识点数量:', selectedPoints.length);
-                   batchDelete();
-                 }
-               }}
-             >
-               <MaterialCommunityIcons name="delete" size={24} color="#FFFFFF" />
-               {selectedPoints.length > 0 && (
-                 <View style={styles.deleteBadge}>
-                   <Text style={styles.deleteBadgeText}>{selectedPoints.length}</Text>
-                 </View>
-               )}
-             </TouchableOpacity>
-           )}
-                     
-           <TouchableOpacity 
-            style={styles.basketDropdown} 
-            activeOpacity={0.7}
-            onPress={() => {
-              // 切换排序方式
-              if (sortBy === 'name') {
-                setSortBy('recent');
-              } else if (sortBy === 'recent') {
-                setSortBy('files');
-              } else {
-                setSortBy('name');
-              }
-              // 切换排序顺序
-              setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
-            }}
-          >
-            <Text style={styles.basketDropdownText}>排序</Text>
-            <MaterialCommunityIcons name="chevron-down" size={16} color="#6B7280" />
-          </TouchableOpacity>
-         </View>
-       
-         {/* 知识篮子容器 */}
-         <View style={styles.knowledgeBasketContainer}>
-           {/* 知识点列表 */}
-           {filteredKnowledgePoints.length > 0 ? (
-              <ScrollView 
-                style={styles.knowledgeList}
-                showsVerticalScrollIndicator={true}
-                contentContainerStyle={styles.knowledgeListContent}
-              >
-                {filteredKnowledgePoints.map((point, index) => {
-                  return (
-                    <TouchableOpacity
-                      key={point.id}
-                      style={[styles.knowledgeCard, index === filteredKnowledgePoints.length - 1 && styles.knowledgeCardLast]}
-                      onPress={() => {
-                        if (isBatchMode) {
-                          togglePointSelection(point.id);
-                        } else if (onKnowledgePointPress) {
-                          onKnowledgePointPress(point, handleUpdateKnowledgePoint, { department, profession });
-                        }
-                      }}
-                      onLongPress={() => {
-                        if (!isBatchMode) {
-                          toggleBatchMode();
-                          togglePointSelection(point.id);
-                        }
-                      }}
-                      activeOpacity={0.9}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', width: '100%', position: 'relative' }}>
-                        {/* 知识点内容 */}
-                        <View style={styles.knowledgeContent}>
-                          <Text style={styles.knowledgeName} numberOfLines={2}>{point.name}</Text>
-                        </View>
-                        
-                        {/* 箭头 */}
-                        <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
-                        
-                        {/* 圆形勾选框 - 绝对定位在右侧 */}
-                        {isBatchMode && (
-                          <TouchableOpacity
-                            style={{
-                              position: 'absolute',
-                              top: '50%',
-                              right: 16,
-                              marginTop: -10,
-                              width: 20,
-                              height: 20,
-                              borderRadius: 10,
-                              borderWidth: 2,
-                              borderColor: isPointSelected(point.id) ? professionColor : '#9CA3AF', // 选中时蓝色，未选中灰色
-                              backgroundColor: isPointSelected(point.id) ? professionColor : '#FFFFFF', // 选中时蓝色填充
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              zIndex: 9999, // 提高层级
-                              shadowColor: '#000',
-                              shadowOffset: { width: 0, height: 2 },
-                              shadowOpacity: isPointSelected(point.id) ? 0.8 : 0.3, // 选中时阴影更深
-                              shadowRadius: 4,
-                              elevation: isPointSelected(point.id) ? 5 : 3,
-                            }}
-                            onPress={(e) => {
-                              e.stopPropagation(); // 阻止事件冒泡
-                              console.log('=== 勾选框被点击 ===');
-                              console.log('知识点 ID:', point.id);
-                              console.log('当前是否已选中:', isPointSelected(point.id));
-                              togglePointSelection(point.id);
-                              console.log('=====================');
-                            }}
-                            activeOpacity={0.7}
-                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} // 扩大点击区域
-                          >
-                            {isPointSelected(point.id) && (
-                              <MaterialCommunityIcons name="check" size={12} color="#FFFFFF" />
-                            )}
-                          </TouchableOpacity>
-                        )}
-                      </View>
+                  ]}
+                  pointerEvents="none"
+                />
+                <Animated.View style={[s.wheelFiberIndicator, wheelIndicatorStyle]} pointerEvents="none">
+                  <Animated.View style={[s.wheelSliderThumb, wheelSliderThumbStyle]}>
+                    <View style={s.wheelSliderThumbCore} />
+                  </Animated.View>
+                </Animated.View>
+                <View
+                  style={[s.wheelScroll, isSearching && s.wheelScrollPaused]}
+                  {...(!isSearching ? bookmarkPanResponder.panHandlers : {})}
+                >
+                  <Animated.View style={[s.wheelTrack, { transform: [{ translateY: bookmarkTrackY }, ...(wheelNudgeStyle.transform || [])] }]}>
+                    {bookmarkCats.map((cat, i) => {
+                      const label = getCategoryLabel(cat);
+                      const act = i === activeBookmarkIndex && !isSearching;
+                      const inputRange = [
+                        (i - 2) * BK_H,
+                        (i - 1) * BK_H,
+                        i * BK_H,
+                        (i + 1) * BK_H,
+                        (i + 2) * BK_H,
+                      ];
+                      const opacity = bookmarkScrollY.interpolate({
+                        inputRange,
+                        outputRange: [0.32, 0.62, 1, 0.64, 0.34],
+                        extrapolate: 'clamp',
+                      });
+                      const translateX = bookmarkScrollY.interpolate({
+                        inputRange,
+                        outputRange: [5, 2, 0, 2, 5],
+                        extrapolate: 'clamp',
+                      });
+                      const translateY = bookmarkScrollY.interpolate({
+                        inputRange,
+                        outputRange: [-3, -1, 0, 1, 3],
+                        extrapolate: 'clamp',
+                      });
+                      const fontSize = bookmarkScrollY.interpolate({
+                        inputRange: [(i - 0.82) * BK_H, i * BK_H, (i + 0.82) * BK_H],
+                        outputRange: showBookmarkLabel ? [11, 15, 11] : [14, 22, 14],
+                        extrapolate: 'clamp',
+                      });
+                      const lineHeight = bookmarkScrollY.interpolate({
+                        inputRange: [(i - 0.82) * BK_H, i * BK_H, (i + 0.82) * BK_H],
+                        outputRange: showBookmarkLabel ? [15, 19, 15] : [18, 25, 18],
+                        extrapolate: 'clamp',
+                      });
+                      const activePulseScale = act ? bookmarkSnapPulse.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [1, 1.045],
+                      }) : 1;
+                      const displayLabel = showBookmarkLabel ? label : (label.length <= 2 ? label : label.slice(0, 2));
+                      const labelBaseStyle = showBookmarkLabel ? s.bkLbl : s.bkLblShort;
+                      return (
+                        <Animated.View
+                          key={cat}
+                          style={[s.bkWrap, { opacity, transform: [{ translateX }, { translateY }, { scale: activePulseScale }] }]}
+                        >
+                          <View style={s.bk} pointerEvents="none">
+                            <View style={[s.bkTextStack, showBookmarkLabel ? s.bkTextStackFull : s.bkTextStackShort]}>
+                              <Animated.Text
+                                style={[
+                                  labelBaseStyle,
+                                  { color: colors.text, fontSize, lineHeight },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {displayLabel}
+                              </Animated.Text>
+                            </View>
+                          </View>
+                        </Animated.View>
+                      );
+                    })}
+                  </Animated.View>
+                </View>
+	                <View style={s.wheelFadeTop} pointerEvents="none" />
+	                <View style={s.wheelFadeBottom} pointerEvents="none" />
+	              </View>
+	              {canManageBookmarks && (
+	                <View style={s.bookmarkManageDock}>
+	                  <TouchableOpacity
+	                    style={[s.bookmarkManageButton, s.bookmarkManageButtonDelete, selectedBookmarkCat === SYSTEM_CATEGORY && s.bookmarkManageButtonDisabled]}
+	                    activeOpacity={0.72}
+	                    onPress={openDeleteBookmarkFromRail}
+	                  >
+	                    <MaterialCommunityIcons name="minus" size={19} color={selectedBookmarkCat === SYSTEM_CATEGORY ? colors.textDisabled : colors.error} />
+	                  </TouchableOpacity>
+	                  <TouchableOpacity
+	                    style={s.bookmarkManageButton}
+	                    activeOpacity={0.72}
+	                    onPress={startCreateBookmark}
+	                  >
+	                    <MaterialCommunityIcons name="plus" size={20} color={colors.primary} />
+	                  </TouchableOpacity>
+	                </View>
+	              )}
+	            </View>
+            <View style={s.ca}>
+              <ScrollView style={{flex:1}} showsVerticalScrollIndicator={false} contentContainerStyle={{padding:14,paddingBottom:140}}>
+                <View style={s.sh}>
+                  {isSearching ? (
+                    <Text style={s.shT} numberOfLines={1}>搜索结果</Text>
+                  ) : activeCategory ? (
+                    <>
+                      <View style={[s.shDot,{backgroundColor:getSectionCatMeta(activeCategory).color}]} />
+                      <Text style={s.shT} numberOfLines={1}>{getCategoryLabel(activeCategory)}</Text>
+                    </>
+                  ) : (
+                    <Text style={s.shT} numberOfLines={1}>资料</Text>
+                  )}
+                  <Text style={s.shC}>{filteredPoints.length} 个文件夹</Text>
+                  {canManageBookmarks && (
+                    <TouchableOpacity style={s.shManageBtn} onPress={() => openCategoryModal('edit', selectedBookmarkCat)} activeOpacity={0.72}>
+                      <MaterialCommunityIcons name="folder-cog-outline" size={13} color={colors.primary} />
+                      <Text style={s.shManageText}>管理</Text>
                     </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            ) : (
-              <View style={styles.emptyContainer}>
-                <MaterialCommunityIcons name="folder-open-outline" size={48} color="#D1D5DB" />
-                <Text style={styles.emptyText}>
-                  {searchKeyword ? '未找到匹配的知识点' : '暂无知识点'}
-                </Text>
-                <Text style={styles.emptySubtext}>
-                  {searchKeyword
-                    ? '尝试使用不同的关键词搜索'
-                    : '点击上方添加按钮创建知识点'}
-                </Text>
-              </View>
-            )}
-          </View>
-        </Animated.View>
-        )}
-
-        {/* 最近活动 */}
-        <Animated.View 
-          style={[
-            styles.activitySection, 
-            {
-              opacity: activityOpacity,
-              transform: [{ translateY: activityTranslateY }]
-            }
-          ]}
-        >
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>最近活动</Text>
-            <TouchableOpacity style={styles.viewAllButton} activeOpacity={0.7}>
-              <Text style={[styles.viewAllText, { color: professionColor }]}>查看全部</Text>
-              <MaterialCommunityIcons name="chevron-right" size={16} color={professionColor} />
-            </TouchableOpacity>
-          </View>
-          <View style={styles.activityList}>
-            <View style={styles.activityItem}>
-              <View style={[styles.activityIcon, { backgroundColor: `${professionColor}20` }]}>
-                <MaterialCommunityIcons name="upload" size={20} color={professionColor} />
-              </View>
-              <View style={styles.activityContent}>
-                <View style={styles.activityHeader}>
-                  <Text style={styles.activityText}>上传了文件</Text>
-                  <Text style={styles.activityTime}>今天 10:30</Text>
+                  )}
+                  <TouchableOpacity style={s.shSortBtn} onPress={cycleSort} activeOpacity={0.72}>
+                    <MaterialCommunityIcons name="sort-variant" size={13} color={colors.textSecondary} />
+                    <Text style={s.shSortText}>{sortLabel}</Text>
+                  </TouchableOpacity>
                 </View>
-                <Text style={styles.activityFile}>{department}年度计划.docx</Text>
-              </View>
-            </View>
-            <View style={styles.activityItem}>
-              <View style={[styles.activityIcon, { backgroundColor: `${professionColor}20` }]}>
-                <MaterialCommunityIcons name="file-edit" size={20} color={professionColor} />
-              </View>
-              <View style={styles.activityContent}>
-                <View style={styles.activityHeader}>
-                  <Text style={styles.activityText}>编辑了文件</Text>
-                  <Text style={styles.activityTime}>昨天 16:45</Text>
-                </View>
-                <Text style={styles.activityFile}>{department}工艺手册.pdf</Text>
-              </View>
-            </View>
-          </View>
-        </Animated.View>
-        
-        {/* 标签编辑模态框 */}
-        {showImportExportModal && (
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContainer}>
-              {/* 模态框头部 */}
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>
-                  {importExportMode === 'import' ? '批量导入' : '批量导出'}
-                </Text>
-                <TouchableOpacity 
-                  style={styles.modalCloseButton}
-                  onPress={closeImportExportModal}
-                >
-                  <MaterialCommunityIcons name="close" size={24} color="#6B7280" />
-                </TouchableOpacity>
-              </View>
-              
-              {/* 选项卡 */}
-              <View style={styles.tabContainer}>
-                <TouchableOpacity
-                  style={[
-                    styles.tab,
-                    importExportMode === 'import' && styles.tabActive
-                  ]}
-                  onPress={() => setImportExportMode('import')}
-                >
-                  <Text style={[
-                    styles.tabText,
-                    importExportMode === 'import' && styles.tabTextActive
-                  ]}>导入</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.tab,
-                    importExportMode === 'export' && styles.tabActive
-                  ]}
-                  onPress={() => setImportExportMode('export')}
-                >
-                  <Text style={[
-                    styles.tabText,
-                    importExportMode === 'export' && styles.tabTextActive
-                  ]}>导出</Text>
-                </TouchableOpacity>
-              </View>
-              
-              {/* 导入内容 */}
-              {importExportMode === 'import' && (
-                <View style={styles.modalContent}>
-                  {/* 导入模式选择 */}
-                  <View style={styles.optionGroup}>
-                    <Text style={styles.optionLabel}>导入模式</Text>
-                    <View style={styles.radioGroup}>
-                      <TouchableOpacity
-                        style={[
-                          styles.radioOption,
-                          importMode === 'incremental' && styles.radioOptionActive
-                        ]}
-                        onPress={() => setImportMode('incremental')}
-                      >
-                        <View style={[
-                          styles.radioButton,
-                          importMode === 'incremental' && styles.radioButtonActive
-                        ]}>
-                          {importMode === 'incremental' && (
-                            <View style={styles.radioButtonInner} />
-                          )}
-                        </View>
-                        <Text style={[
-                          styles.radioLabel,
-                          importMode === 'incremental' && styles.radioLabelActive
-                        ]}>增量导入</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[
-                          styles.radioOption,
-                          importMode === 'full' && styles.radioOptionActive
-                        ]}
-                        onPress={() => setImportMode('full')}
-                      >
-                        <View style={[
-                          styles.radioButton,
-                          importMode === 'full' && styles.radioButtonActive
-                        ]}>
-                          {importMode === 'full' && (
-                            <View style={styles.radioButtonInner} />
-                          )}
-                        </View>
-                        <Text style={[
-                          styles.radioLabel,
-                          importMode === 'full' && styles.radioLabelActive
-                        ]}>全量导入</Text>
-                      </TouchableOpacity>
+                {sectionLoadError ? (
+                  <View style={s.syncNotice}>
+                    <View style={s.syncNoticeIcon}>
+                      <MaterialCommunityIcons name="cloud-alert-outline" size={18} color={colors.warning} />
                     </View>
-                  </View>
-                  
-                  {/* 文件上传 */}
-                  <View style={styles.optionGroup}>
-                    <Text style={styles.optionLabel}>上传文件</Text>
+                    <View style={s.syncNoticeBody}>
+                      <Text style={s.syncNoticeTitle}>已切换到本地缓存</Text>
+                      <Text style={s.syncNoticeText} numberOfLines={2}>{sectionLoadError}</Text>
+                    </View>
                     <TouchableOpacity
-                      style={styles.fileUploadButton}
-                      onPress={() => {
-                        console.log('=== Upload button pressed ===');
-                        
-                        // 完全跳过Alert，直接打开文件选择器
-                        console.log('Skipping Alert, directly opening file selector...');
-                        
-                        // 直接调用openFileSelector函数
-                        try {
-                          console.log('Calling openFileSelector()...');
-                          openFileSelector();
-                          console.log('openFileSelector() called successfully');
-                        } catch (error) {
-                          console.error('Error calling openFileSelector:', error);
-                          Alert.alert('错误', '无法打开文件选择器，请确保您在电脑端使用此功能');
-                        }
-                      }}
+                      style={[s.syncRetry, isLoading && s.syncRetryDisabled]}
+                      onPress={loadKPs}
+                      disabled={isLoading}
+                      activeOpacity={0.72}
                     >
-                      <MaterialCommunityIcons name="file-upload" size={24} color={professionColor} />
-                      <Text style={[styles.fileUploadText, { color: professionColor }]}>
-                        点击或拖拽文件到此处上传
-                      </Text>
-                      <Text style={styles.fileUploadHint}>
-                        支持单个文件或整个文件夹
-                      </Text>
+                      <Text style={s.syncRetryText}>{isLoading ? '同步中' : '重试'}</Text>
                     </TouchableOpacity>
                   </View>
-                  
-                  {/* 导入状态 */}
-                  {importStatus && (
-                    <View style={styles.statusSection}>
-                      <View style={styles.statusHeader}>
-                        <Text style={styles.statusTitle}>
-                          {importStatus === 'uploading' && '上传中...'}
-                          {importStatus === 'validating' && '验证中...'}
-                          {importStatus === 'processing' && '处理中...'}
-                          {importStatus === 'completed' && '导入完成'}
-                          {importStatus === 'error' && '导入失败'}
-                        </Text>
-                        <MaterialCommunityIcons 
-                          name={
-                            importStatus === 'uploading' ? 'cloud-upload' :
-                            importStatus === 'validating' ? 'check-circle' :
-                            importStatus === 'processing' ? 'cog' :
-                            importStatus === 'completed' ? 'check-circle' :
-                            'alert-circle'
-                          } 
-                          size={20} 
-                          color={
-                            importStatus === 'completed' ? '#10B981' :
-                            importStatus === 'error' ? '#EF4444' :
-                            professionColor
-                          } 
-                        />
-                      </View>
-                      {importProgress > 0 && (
-                        <View style={styles.progressContainer}>
-                          <View style={styles.progressBar}>
-                            <View 
-                              style={[
-                                styles.progressFill,
-                                {
-                                  width: `${importProgress}%`, 
-                                  backgroundColor: importStatus === 'error' ? '#EF4444' : professionColor,
-                                  transition: 'width 0.3s ease'
-                                }
-                              ]}
-                            />
-                          </View>
-                          <Text style={[
-                            styles.progressText,
-                            importStatus === 'error' && { color: '#EF4444' }
-                          ]}>
-                            {importProgress}%
-                          </Text>
-                        </View>
-                      )}
-                      {importErrors.length > 0 && (
-                        <View style={styles.errorSection}>
-                          <View style={styles.errorHeader}>
-                            <MaterialCommunityIcons name="alert-circle" size={16} color="#EF4444" />
-                            <Text style={styles.errorTitle}>导入错误</Text>
-                          </View>
-                          {importErrors.map((error, index) => (
-                            <Text key={index} style={styles.errorText}>
-                              • {error}
-                            </Text>
+                ) : null}
+                {isSearching && remoteFileSearch.error ? (
+                  <View style={s.syncNotice}>
+                    <View style={s.syncNoticeIcon}>
+                      <MaterialCommunityIcons name="database-alert-outline" size={18} color={colors.warning} />
+                    </View>
+                    <View style={s.syncNoticeBody}>
+                      <Text style={s.syncNoticeTitle}>文件索引暂不可用</Text>
+                      <Text style={s.syncNoticeText} numberOfLines={2}>当前只使用文件夹、标签和说明搜索：{remoteFileSearch.error}</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[s.syncRetry, remoteFileSearch.loading && s.syncRetryDisabled]}
+                      onPress={() => setRemoteSearchRetryKey((value) => value + 1)}
+                      disabled={remoteFileSearch.loading}
+                      activeOpacity={0.72}
+                    >
+                      <Text style={s.syncRetryText}>{remoteFileSearch.loading ? '搜索中' : '重试'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                <View style={{gap:10}}>
+                  {filteredPoints.map((p,i)=>{
+                    const remoteFileHits = isSearching ? (remoteFileMatchesByPointId.get(String(p.id)) || []) : [];
+                    const localFiles = getFilesForPoint(p, todayStr);
+                    const files = remoteFileHits.length > 0
+                      ? [
+                          ...remoteFileHits,
+                          ...localFiles.filter((file) => !remoteFileHits.some((hit) => (
+                            String(hit.id) === String(file.id) || hit.name === file.name
+                          ))),
+                        ]
+                      : localFiles;
+                    const total = getPointFileCount(p) || files.length;
+                    const visible = files.slice(0, vfl);
+                    const pc = p.color || colors.primary;
+                    const searchMatches = isSearching ? getSearchMatches(p, searchKeyword) : [];
+                    return(
+	                    <TouchableOpacity key={p.id} style={[s.card,{borderColor:isPSel(p.id)?pc:colors.borderSoft}]} activeOpacity={0.78} onPress={()=>{if(isBatchMode)togglePSel(p.id);else onKnowledgePointPress?.(p,handleUpdateKP,{department,profession});}} onLongPress={()=>{if(canBatchManageGroups&&!isBatchMode){toggleBM();togglePSel(p.id);}}}>
+	                      <View style={s.cardRow}>
+	                        <Text style={s.cardName} numberOfLines={1}>{p.name}</Text>
+		                        {isBatchMode ? (
+		                          <View style={[s.cardChk,isPSel(p.id)&&{backgroundColor:pc,borderColor:pc}]}>{isPSel(p.id)&&<MaterialCommunityIcons name="check" size={13} color={colors.white} />}</View>
+		                        ) : (
+		                          <View style={s.cardActionCluster}>
+		                            <TouchableOpacity style={[s.cardFavorite, p.isFavorited && s.cardFavoriteActive]} onPress={(e)=>{e.stopPropagation?.();favoriteGroup(p);}} activeOpacity={0.72}>
+		                              <MaterialCommunityIcons name={p.isFavorited ? 'star' : 'star-plus-outline'} size={16} color={colors.warning} />
+		                            </TouchableOpacity>
+                                {(canEditGroup || canDeleteGroup) && (
+		                              <TouchableOpacity style={s.cardMore} onPress={(e)=>{e.stopPropagation?.();openGroupActions(p);}} activeOpacity={0.72}>
+		                                <MaterialCommunityIcons name="dots-horizontal" size={16} color={colors.textSecondary} />
+		                              </TouchableOpacity>
+                                )}
+		                          </View>
+		                        )}
+	                      </View>
+                      {searchMatches.length > 0 && (
+                        <View style={s.hitRow}>
+                          {searchMatches.map((m,mi)=>(
+                            <View key={`${m.type}-${mi}`} style={s.hitChip}>
+                              <Text style={s.hitType}>{m.type}</Text>
+                              <Text style={s.hitText} numberOfLines={1}>{m.text}</Text>
+                            </View>
                           ))}
                         </View>
                       )}
-                      {importStatus === 'completed' && (
-                        <View style={[styles.successSection, { borderLeftColor: '#10B981' }]}>
-                          <View style={styles.successHeader}>
-                            <MaterialCommunityIcons name="check-circle" size={16} color="#10B981" />
-                            <Text style={[styles.successTitle, { color: '#10B981' }]}>导入成功</Text>
-                          </View>
-                          <Text style={styles.successText}>
-                            文件已成功导入并创建了新的知识点
-                          </Text>
+                      {remoteFileHits.length > 0 && (
+                        <View style={s.remoteHitNote}>
+                          <MaterialCommunityIcons name="database-search-outline" size={13} color={colors.primary} />
+                          <Text style={s.remoteHitNoteText} numberOfLines={1}>后端文件索引命中 {remoteFileHits.length} 个文件</Text>
                         </View>
                       )}
-                    </View>
-                  )}
-                  
-                  {/* 操作按钮 */}
-                  <View style={styles.modalActions}>
-                    <TouchableOpacity
-                      style={[
-                        styles.modalButton,
-                        styles.modalButtonSecondary
-                      ]}
-                      onPress={closeImportExportModal}
-                    >
-                      <Text style={styles.modalButtonSecondaryText}>取消</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.modalButton,
-                        styles.modalButtonPrimary,
-                        { backgroundColor: professionColor }
-                      ]}
-                      onPress={() => {
-                        // 开始导入
-                        setImportStatus('uploading');
-                        setImportProgress(0);
-                        // 模拟导入过程
-                        setTimeout(() => {
-                          setImportStatus('validating');
-                          setImportProgress(30);
-                          setTimeout(() => {
-                            setImportStatus('processing');
-                            setImportProgress(70);
-                            setTimeout(() => {
-                              setImportStatus('completed');
-                              setImportProgress(100);
-                              setTimeout(() => {
-                                Alert.alert('导入成功', '知识点数据已成功导入');
-                                closeImportExportModal();
-                              }, 1000);
-                            }, 2000);
-                          }, 1500);
-                        }, 1000);
-                      }}
-                    >
-                      <Text style={styles.modalButtonPrimaryText}>开始导入</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-              
-              {/* 导出内容 */}
-              {importExportMode === 'export' && (
-                <View style={styles.modalContent}>
-                  {/* 导出格式选择 */}
-                  <View style={styles.optionGroup}>
-                    <Text style={styles.optionLabel}>导出格式</Text>
-                    <View style={styles.radioGroup}>
-                      <TouchableOpacity
-                        style={[
-                          styles.radioOption,
-                          exportFormat === 'csv' && styles.radioOptionActive
-                        ]}
-                        onPress={() => setExportFormat('csv')}
-                      >
-                        <View style={[
-                          styles.radioButton,
-                          exportFormat === 'csv' && styles.radioButtonActive
-                        ]}>
-                          {exportFormat === 'csv' && (
-                            <View style={styles.radioButtonInner} />
-                          )}
+                      {visible.map((f,fi)=>(
+                        <View key={f.id||`${p.id}-${fi}`} style={s.cardFR}>
+                          <View style={[s.cardFD,{backgroundColor:f.remote ? colors.primary : pc}]} />
+                          <Text style={s.cardFN} numberOfLines={1}>{getFileDisplayName(f.name)}</Text>
                         </View>
-                        <Text style={[
-                          styles.radioLabel,
-                          exportFormat === 'csv' && styles.radioLabelActive
-                        ]}>CSV</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[
-                          styles.radioOption,
-                          exportFormat === 'excel' && styles.radioOptionActive
-                        ]}
-                        onPress={() => setExportFormat('excel')}
-                      >
-                        <View style={[
-                          styles.radioButton,
-                          exportFormat === 'excel' && styles.radioButtonActive
-                        ]}>
-                          {exportFormat === 'excel' && (
-                            <View style={styles.radioButtonInner} />
-                          )}
-                        </View>
-                        <Text style={[
-                          styles.radioLabel,
-                          exportFormat === 'excel' && styles.radioLabelActive
-                        ]}>Excel</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                  
-                  {/* 知识点选择 */}
-                  <View style={styles.optionGroup}>
-                    <Text style={styles.optionLabel}>选择知识点</Text>
-                    <ScrollView 
-                      style={styles.knowledgeSelectionList}
-                      showsVerticalScrollIndicator={false}
-                    >
-                      {knowledgePoints.map((point) => (
-                        <TouchableOpacity
-                          key={point.id}
-                          style={styles.knowledgeSelectionItem}
-                          onPress={() => toggleExportKnowledgePoint(point.id)}
-                        >
-                          <MaterialCommunityIcons 
-                            name={isExportKnowledgePointSelected(point.id) ? "checkbox-marked" : "checkbox-blank-outline"} 
-                            size={20} 
-                            color={isExportKnowledgePointSelected(point.id) ? "#3B82F6" : "#6B7280"} 
-                          />
-                          <Text style={[
-                            styles.knowledgeSelectionText,
-                            isExportKnowledgePointSelected(point.id) && styles.knowledgeSelectionTextSelected
-                          ]}>{point.name}</Text>
-                          <Text style={styles.knowledgeSelectionMeta}>{point.fileCount} 个文件</Text>
-                        </TouchableOpacity>
                       ))}
-                    </ScrollView>
-                  </View>
-                  
-                  {/* 导出选项 */}
-                  <View style={styles.optionGroup}>
-                    <Text style={styles.optionLabel}>导出选项</Text>
-                    <TouchableOpacity
-                      style={styles.exportOption}
-                    >
-                      <MaterialCommunityIcons name="checkbox-marked" size={20} color="#3B82F6" />
-                      <Text style={styles.exportOptionText}>包含所有字段</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.exportOption}
-                    >
-                      <MaterialCommunityIcons name="checkbox-marked" size={20} color="#3B82F6" />
-                      <Text style={styles.exportOptionText}>包含文件信息</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.exportOption}
-                    >
-                      <MaterialCommunityIcons name="checkbox-marked" size={20} color="#3B82F6" />
-                      <Text style={styles.exportOptionText}>包含创建/更新时间</Text>
-                    </TouchableOpacity>
-                  </View>
-                  
-                  {/* 导出状态 */}
-                  {exportStatus && (
-                    <View style={styles.statusSection}>
-                      <View style={styles.statusHeader}>
-                        <Text style={styles.statusTitle}>
-                          {exportStatus === 'processing' && '导出中...'}
-                          {exportStatus === 'completed' && '导出完成'}
-                          {exportStatus === 'error' && '导出失败'}
-                        </Text>
-                        <MaterialCommunityIcons 
-                          name={
-                            exportStatus === 'processing' ? 'cog' :
-                            exportStatus === 'completed' ? 'check-circle' :
-                            'alert-circle'
-                          } 
-                          size={20} 
-                          color={
-                            exportStatus === 'completed' ? '#10B981' :
-                            exportStatus === 'error' ? '#EF4444' :
-                            professionColor
-                          } 
-                        />
+                      {total > visible.length && <Text style={{fontSize:11,color:colors.textSecondary,marginTop:2}}>+{total-visible.length} 个文件</Text>}
+                      <View style={[s.cardBot,{marginTop:10}]}>
+                        <Text style={s.cardDate}>{total} 项 · {p.updatedAt||todayStr}</Text>
                       </View>
-                      {exportProgress > 0 && (
-                        <View style={styles.progressContainer}>
-                          <View style={styles.progressBar}>
-                            <View 
-                              style={[
-                                styles.progressFill,
-                                {
-                                  width: `${exportProgress}%`, 
-                                  backgroundColor: exportStatus === 'error' ? '#EF4444' : professionColor,
-                                  transition: 'width 0.3s ease'
-                                }
-                              ]}
-                            />
-                          </View>
-                          <Text style={[
-                            styles.progressText,
-                            exportStatus === 'error' && { color: '#EF4444' }
-                          ]}>
-                            {exportProgress}%
-                          </Text>
-                        </View>
-                      )}
-                      {exportStatus === 'completed' && (
-                        <View style={[styles.successSection, { borderLeftColor: '#10B981' }]}>
-                          <View style={styles.successHeader}>
-                            <MaterialCommunityIcons name="check-circle" size={16} color="#10B981" />
-                            <Text style={[styles.successTitle, { color: '#10B981' }]}>导出成功</Text>
-                          </View>
-                          <Text style={styles.successText}>
-                            已成功导出 {selectedExportKnowledgePoints.length} 个知识点的数据
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-                  )}
-                  
-                  {/* 操作按钮 */}
-                  <View style={styles.modalActions}>
-                    <TouchableOpacity
-                      style={[
-                        styles.modalButton,
-                        styles.modalButtonSecondary
-                      ]}
-                      onPress={closeImportExportModal}
-                    >
-                      <Text style={styles.modalButtonSecondaryText}>取消</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.modalButton,
-                        styles.modalButtonPrimary,
-                        { backgroundColor: professionColor }
-                      ]}
-                      onPress={() => {
-                        // 检查是否选择了知识点
-                        if (selectedExportKnowledgePoints.length === 0) {
-                          Alert.alert('提示', '请至少选择一个知识点进行导出');
-                          return;
-                        }
-                        // 开始导出
-                        setExportStatus('processing');
-                        setExportProgress(0);
-                        // 模拟导出过程
-                        setTimeout(() => {
-                          setExportProgress(50);
-                          setTimeout(() => {
-                            setExportProgress(100);
-                            setExportStatus('completed');
-                            setTimeout(() => {
-                              Alert.alert('导出成功', `已成功导出 ${selectedExportKnowledgePoints.length} 个知识点的数据`);
-                              closeImportExportModal();
-                            }, 1000);
-                          }, 1500);
-                        }, 1000);
-                      }}
-                    >
-                      <Text style={styles.modalButtonPrimaryText}>开始导出</Text>
-                    </TouchableOpacity>
-                  </View>
+                  );})}
+	                  {filteredPoints.length===0 && !isLoading && (
+	                    <View style={s.em}>
+	                      <MaterialCommunityIcons name="folder-open-outline" size={48} color={colors.border} />
+	                      <Text style={s.emT}>{searchKeyword?'未找到匹配资料':'该书签暂无文件夹'}</Text>
+	                      {!searchKeyword && (canCreateGroup || canImportFiles) && (
+	                        <View style={s.emActs}>
+	                          {canCreateGroup && (
+	                            <TouchableOpacity style={s.emPrimary} onPress={() => openGroupForm('create')} activeOpacity={0.78}>
+	                              <Text style={s.emPrimaryT}>新建文件夹</Text>
+	                            </TouchableOpacity>
+                            )}
+	                          {canImportFiles && (
+	                            <TouchableOpacity style={s.emSecondary} onPress={() => {setImportExportMode('import');setPendingImportFiles([]);setImportErrors([]);setShowImportExportModal(true);}} activeOpacity={0.78}>
+	                              <Text style={s.emSecondaryT}>导入为文件夹</Text>
+	                            </TouchableOpacity>
+                            )}
+	                        </View>
+	                      )}
+	                    </View>
+	                  )}
                 </View>
-              )}
+              </ScrollView>
             </View>
           </View>
-        )}
-        
-        {/* 标签编辑模态框 */}
-        {showTagModal && (
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalContent, { borderColor: professionColor }]}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>编辑标签</Text>
-                <TouchableOpacity onPress={() => setShowTagModal(false)}>
-                  <MaterialCommunityIcons name="close" size={24} color="#6B7280" />
-                </TouchableOpacity>
+
+          {/* Loading */}
+          {isLoading && <View style={s.lo}><MaterialCommunityIcons name="cog" size={40} color={colors.primary} /><Text style={s.loT}>加载中...</Text></View>}
+
+          {/* Batch bar */}
+          {isBatchMode && (
+            <View style={[s.bbar,{paddingBottom:Math.max(insets.bottom,10)}]}>
+              <View style={s.bbarInfo}>
+                <Text style={s.bbarTitle}>选择文件夹</Text>
+                <Text style={s.bbarT}>已选 {selectedPoints.length} 项</Text>
               </View>
-              <View style={styles.modalBody}>
-                <Text style={styles.modalSubtitle}>为知识点添加标签，多个标签用空格分隔</Text>
-                <View style={styles.tagInputContainer}>
-                  <TextInput
-                    style={styles.tagInput}
-                    placeholder="输入标签..."
-                    placeholderTextColor="#9CA3AF"
-                    value={tagInput}
-                    onChangeText={setTagInput}
-                    onSubmitEditing={addTag}
-                    returnKeyType="done"
-                  />
-                  <TouchableOpacity style={[styles.addTagButton, { backgroundColor: professionColor }]} onPress={addTag}>
-                    <MaterialCommunityIcons name="plus" size={20} color="#FFFFFF" />
+              <TouchableOpacity style={s.bbarA} onPress={toggleVisSel}><Text style={s.bbarAT}>全选</Text></TouchableOpacity>
+              {canEditGroup && (
+                <TouchableOpacity style={[s.bbarA,selectedPoints.length===0&&s.bbarDisabled]} onPress={() => openMoveCategory('batch')} disabled={selectedPoints.length===0}>
+                  <Text style={s.bbarAT}>迁移</Text>
+                </TouchableOpacity>
+              )}
+              {canDeleteGroup && (
+                <TouchableOpacity style={[s.bbarA,s.bbarDel,selectedPoints.length===0&&s.bbarDisabled]} onPress={requestBatchDelete} disabled={selectedPoints.length===0}>
+                  <MaterialCommunityIcons name="delete-outline" size={16} color={colors.white} /><Text style={s.bbarDelT}>删除所选</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity style={s.bbarDone} onPress={()=>{setSelectedPoints([]);setIsBatchMode(false);}}><Text style={s.bbarDoneT}>取消选择</Text></TouchableOpacity>
+            </View>
+          )}
+
+          {/* FAB */}
+          {manageActions.length > 0 && !isBatchMode && !showManageMenu && (
+            <TouchableOpacity style={[s.fab,{bottom:24+Math.max(insets.bottom,0)}]} activeOpacity={0.86} onPress={()=>setShowManageMenu(v=>!v)}>
+              <MaterialCommunityIcons name="plus" size={28} color={colors.white} />
+            </TouchableOpacity>
+          )}
+
+          {/* Manage sheet */}
+          {manageActions.length > 0 && showManageMenu && (
+            <>
+              <TouchableOpacity style={s.mmBack} activeOpacity={1} onPress={()=>setShowManageMenu(false)} />
+              <View style={[s.mm,{paddingBottom:Math.max(insets.bottom+16,24)}]}>
+                <View style={s.mmGrab} />
+	                <View style={s.mmHead}>
+	                  <View style={s.mmHeadTxt}>
+		                    <Text style={s.mmTitle}>添加到「{selectedBookmarkLabel}」</Text>
+		                    <Text style={s.mmSub}>只处理当前书签下的文件夹添加</Text>
+	                  </View>
+                  <TouchableOpacity style={s.mmClose} onPress={()=>setShowManageMenu(false)} activeOpacity={0.72}>
+                    <MaterialCommunityIcons name="close" size={20} color={colors.textSecondary} />
                   </TouchableOpacity>
                 </View>
-                <View style={styles.tagsList}>
-                  {tags.map((tag, index) => (
-                    <View key={index} style={[styles.tagItem, { backgroundColor: professionColor + '10' }]}>
-                      <Text style={[styles.tagItemText, { color: professionColor }]}>{tag}</Text>
-                      <TouchableOpacity onPress={() => removeTag(tag)}>
-                        <MaterialCommunityIcons name="close-circle" size={16} color={professionColor} />
-                      </TouchableOpacity>
-                    </View>
-                  ))}
+                <View style={s.mmGrid}>
+                {manageActions.map(a=>(<TouchableOpacity key={a.id} style={s.mmI} onPress={()=>handleManage(a.id)} activeOpacity={0.84}>
+                  <View style={s.mmIIco}><MaterialCommunityIcons name={a.icon} size={22} color={colors.primary} /></View>
+                  <View style={s.mmITxt}><Text style={s.mmIT}>{a.title}</Text><Text style={s.mmICap}>{a.caption}</Text></View>
+                </TouchableOpacity>))}
                 </View>
               </View>
-              <View style={styles.modalFooter}>
-                <TouchableOpacity style={[styles.modalButton, styles.cancelButton]} onPress={() => setShowTagModal(false)}>
-                  <Text style={styles.cancelButtonText}>取消</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[styles.modalButton, styles.saveButton, { backgroundColor: professionColor }]} onPress={saveTags}>
-                  <Text style={styles.saveButtonText}>保存</Text>
-                </TouchableOpacity>
+            </>
+          )}
+        </View>
+      )}
+
+      {/* Category modal */}
+      {categoryModalVisible && (
+        <Modal visible transparent animationType="fade" onRequestClose={()=>setCategoryModalVisible(false)}>
+          <View style={s.mo}>
+            <View style={s.ms}>
+              <View style={s.msHead}>
+                <View style={s.msHeadTxt}>
+                  <Text style={s.msT}>{categoryModalMode === 'create' ? '新增书签' : '管理'}</Text>
+                  <Text style={s.msSub}>{categoryModalMode === 'create' ? '创建后会出现在左侧书签栏' : '管理书签名称、样式、排序和迁移'}</Text>
+                </View>
+                {categoryModalMode === 'create' && (
+                  <TouchableOpacity style={s.headerMiniBtn} onPress={() => openCategoryModal('edit', selectedBookmarkCat)} activeOpacity={0.72}>
+                    <MaterialCommunityIcons name="arrow-left" size={15} color={colors.primary} />
+                    <Text style={s.headerMiniBtnT}>管理</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity onPress={()=>setCategoryModalVisible(false)}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity>
               </View>
-            </View>
-          </View>
-        )}
-        
-        {/* 标签筛选模态框 */}
-        {showTagFilter && (
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalContent, { borderColor: professionColor }]}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>标签筛选</Text>
-                <TouchableOpacity onPress={() => setShowTagFilter(false)}>
-                  <MaterialCommunityIcons name="close" size={24} color="#6B7280" />
-                </TouchableOpacity>
-              </View>
-              <View style={styles.modalBody}>
-                <Text style={styles.modalSubtitle}>选择要筛选的标签（可多选）</Text>
-                <ScrollView style={styles.tagFilterList} showsVerticalScrollIndicator={false}>
-                  {allTags.length > 0 ? (
-                    allTags.map((tag, index) => (
-                      <TouchableOpacity
-                        key={index}
-                        style={[
-                          styles.tagFilterItem,
-                          selectedTags.includes(tag) && { backgroundColor: professionColor + '10' }
-                        ]}
-                        onPress={() => toggleTagSelection(tag)}
-                      >
-                        <View style={[
-                          styles.tagFilterCheckbox,
-                          selectedTags.includes(tag) && { borderColor: professionColor, backgroundColor: professionColor }
-                        ]}>
-                          {selectedTags.includes(tag) && (
-                            <MaterialCommunityIcons name="check" size={16} color="#FFFFFF" />
-                          )}
-                        </View>
-                        <Text style={[
-                          styles.tagFilterText,
-                          selectedTags.includes(tag) && { color: professionColor, fontWeight: '600' }
-                        ]}>
-                          {tag}
-                        </Text>
-                      </TouchableOpacity>
-                    ))
-                  ) : (
-                    <View style={styles.emptyTagsContainer}>
-                      <MaterialCommunityIcons name="tag-outline" size={48} color="#D1D5DB" />
-                      <Text style={styles.emptyTagsText}>暂无标签</Text>
-                      <Text style={styles.emptyTagsSubtext}>为知识点添加标签后即可使用标签筛选功能</Text>
+              <ScrollView style={s.msScroll} contentContainerStyle={s.msScrollIn} showsVerticalScrollIndicator={false}>
+                <Text style={s.optLbl}>书签名称</Text>
+                <TextInput style={s.formInput} value={categoryDraft.name} onChangeText={(name)=>setCategoryDraft(prev=>({...prev,name}))} placeholder="例如：设备" placeholderTextColor={colors.textSecondary} />
+                <Text style={s.optLbl}>图标</Text>
+                <View style={s.choiceGrid}>
+                  {CATEGORY_ICON_OPTIONS.map((icon)=>(<TouchableOpacity key={icon} style={[s.iconPick,categoryDraft.icon===icon&&{borderColor:categoryDraft.color,backgroundColor:`${categoryDraft.color}14`}]} onPress={()=>setCategoryDraft(prev=>({...prev,icon}))} activeOpacity={0.72}><MaterialCommunityIcons name={icon} size={22} color={categoryDraft.icon===icon?categoryDraft.color:colors.textSecondary} /></TouchableOpacity>))}
+                </View>
+                <Text style={s.optLbl}>颜色</Text>
+                <View style={s.colorGrid}>
+                  {CATEGORY_COLOR_OPTIONS.map((color)=>(<TouchableOpacity key={color} style={[s.colorPick,{backgroundColor:color},categoryDraft.color===color&&s.colorPickActive]} onPress={()=>setCategoryDraft(prev=>({...prev,color}))} activeOpacity={0.72} />))}
+                </View>
+                {categoryModalMode === 'edit' && (
+                  <>
+                    <Text style={s.optLbl}>书签排序</Text>
+                    <View style={s.categoryOrderList}>
+                      {sectionCategories.map((cat, index) => {
+                        const active = cat.name === categoryDraft.originalName;
+                        const justMoved = cat.name === reorderedCategoryId;
+                        const catCount = (categoryGroups[cat.name] || []).length;
+                        return (
+                          <TouchableOpacity
+                            key={cat.name}
+                            style={[
+                              s.categoryOrderRow,
+                              active && { borderColor: cat.color, backgroundColor: `${cat.color}12` },
+                              justMoved && s.categoryOrderRowMoved,
+                            ]}
+                            onPress={() => selectCategoryForEditing(cat)}
+                            activeOpacity={0.78}
+                          >
+                            <View style={[s.categoryOrderIndex, { backgroundColor: `${cat.color}16` }]}>
+                              <Text style={[s.categoryOrderIndexT, { color: cat.color }]}>{index + 1}</Text>
+                            </View>
+                            <View style={[s.categoryOrderIcon, { backgroundColor: `${cat.color}16` }]}>
+                              <MaterialCommunityIcons name={cat.icon} size={18} color={cat.color} />
+                            </View>
+                            <View style={s.categoryOrderBody}>
+                              <Text style={[s.categoryOrderName, active && { color: cat.color }]} numberOfLines={1}>{cat.label || cat.name}</Text>
+                              <Text style={s.categoryOrderMeta}>{catCount} 个文件夹</Text>
+                            </View>
+                            <View style={s.categoryOrderBtns}>
+                              <TouchableOpacity
+                                style={[s.categoryOrderBtn, index === 0 && s.categoryOrderBtnDisabled]}
+                                disabled={index === 0}
+                                onPress={(e) => { e.stopPropagation?.(); moveCategoryByName(cat.name, -1); }}
+                                activeOpacity={0.72}
+                              >
+                                <MaterialCommunityIcons name="arrow-up" size={15} color={index === 0 ? colors.textDisabled : colors.textSecondary} />
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[s.categoryOrderBtn, index === sectionCategories.length - 1 && s.categoryOrderBtnDisabled]}
+                                disabled={index === sectionCategories.length - 1}
+                                onPress={(e) => { e.stopPropagation?.(); moveCategoryByName(cat.name, 1); }}
+                                activeOpacity={0.72}
+                              >
+                                <MaterialCommunityIcons name="arrow-down" size={15} color={index === sectionCategories.length - 1 ? colors.textDisabled : colors.textSecondary} />
+                              </TouchableOpacity>
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
                     </View>
-                  )}
-                </ScrollView>
+                  </>
+                )}
+                <View style={s.msActs}>
+                  <TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={()=>setCategoryModalVisible(false)}><Text style={s.msBtnSecT}>取消</Text></TouchableOpacity>
+                  <TouchableOpacity style={[s.msBtn,s.msBtnPri]} onPress={saveCategory}><Text style={s.msBtnPriT}>保存</Text></TouchableOpacity>
+                </View>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* Delete bookmark modal */}
+      {deleteBookmarkVisible && (
+        <Modal visible transparent animationType="fade" onRequestClose={()=>setDeleteBookmarkVisible(false)}>
+          <View style={s.mo}>
+            <View style={s.ms}>
+              <View style={s.msHead}>
+                <View style={s.msHeadTxt}>
+                  <Text style={s.msT}>删除书签</Text>
+                  <Text style={s.msSub}>{deleteBookmarkLabel}</Text>
+                </View>
+                <TouchableOpacity onPress={()=>setDeleteBookmarkVisible(false)}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity>
               </View>
-              <View style={styles.modalFooter}>
-                <TouchableOpacity style={[styles.modalButton, styles.cancelButton]} onPress={clearTagFilter}>
-                  <Text style={styles.cancelButtonText}>清除</Text>
+              <ScrollView style={s.msScroll} contentContainerStyle={s.msScrollIn} showsVerticalScrollIndicator={false}>
+                <View style={s.deleteBookmarkSummary}>
+                  <View style={s.deleteBookmarkIcon}>
+                    <MaterialCommunityIcons name="bookmark-minus-outline" size={24} color={colors.error} />
+                  </View>
+                  <View style={s.deleteBookmarkText}>
+                    <Text style={s.deleteBookmarkTitle}>删除「{deleteBookmarkLabel}」</Text>
+                    <Text style={s.deleteBookmarkHint}>
+                      当前书签下有 {deleteBookmarkCount} 个文件夹。选择目标书签后，这些文件夹会先迁移过去，再删除当前书签。
+                    </Text>
+                  </View>
+                </View>
+                <Text style={s.optLbl}>迁移到</Text>
+                <View style={s.targetChips}>
+                  {deleteBookmarkTargets.map((cat)=>(
+                    <TouchableOpacity
+                      key={cat.name}
+                      style={[
+                        s.targetChip,
+                        deleteBookmarkDraft.deleteTarget===cat.name&&{borderColor:cat.color,backgroundColor:`${cat.color}12`},
+                      ]}
+                      onPress={()=>setDeleteBookmarkDraft(prev=>({...prev,deleteTarget:cat.name}))}
+                      activeOpacity={0.72}
+                    >
+                      <Text style={[s.targetChipT,deleteBookmarkDraft.deleteTarget===cat.name&&{color:cat.color}]}>{cat.label || cat.name}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <View style={s.msActs}>
+                  <TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={()=>setDeleteBookmarkVisible(false)} activeOpacity={0.76}>
+                    <Text style={s.msBtnSecT}>取消</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[s.msBtn,s.confirmDeleteBtn,deleteBookmarkCount > 0 && !deleteBookmarkDraft.deleteTarget && s.modalBtnDisabled]}
+                    disabled={deleteBookmarkCount > 0 && !deleteBookmarkDraft.deleteTarget}
+                    onPress={confirmDeleteBookmarkFromRail}
+                    activeOpacity={0.76}
+                  >
+                    <Text style={s.msBtnPriT}>确认</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* Knowledge group form */}
+      {groupFormVisible && (
+        <Modal visible transparent animationType="fade" onRequestClose={closeGroupForm}>
+          <View style={s.mo}>
+            <KeyboardAvoidingView
+              style={s.kav}
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+              keyboardVerticalOffset={Platform.OS === 'ios' ? Math.max(insets.top, 12) : 0}
+            >
+              <View style={s.ms}>
+                <View style={s.msHead}>
+                  <Text style={s.msT}>{groupFormMode === 'create' ? '新建文件夹' : '编辑文件夹'}</Text>
+                  <TouchableOpacity onPress={closeGroupForm}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity>
+                </View>
+                <ScrollView
+                  ref={groupFormScrollRef}
+                  style={s.msScroll}
+                  contentContainerStyle={s.msScrollIn}
+                  showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  onScrollBeginDrag={Keyboard.dismiss}
+                >
+                  <Pressable onPress={Keyboard.dismiss}>
+                    <Text style={s.optLbl}>文件夹名称</Text>
+                  </Pressable>
+                  <TextInput
+                    ref={groupNameRef}
+                    style={s.formInput}
+                    value={groupDraft.name}
+                    onChangeText={(name)=>setGroupDraft(prev=>({...prev,name}))}
+                    placeholder="例如：设备维护"
+                    placeholderTextColor={colors.textSecondary}
+                    returnKeyType="next"
+                    onFocus={()=>setFocusedGroupField('name')}
+                    onSubmitEditing={()=>focusGroupField('description')}
+                  />
+                  <Pressable onPress={Keyboard.dismiss}>
+                    <Text style={s.optLbl}>说明</Text>
+                  </Pressable>
+                  <TextInput
+                    ref={groupDescriptionRef}
+                    style={[s.formInput,s.formTextArea]}
+                    value={groupDraft.description}
+                    onChangeText={(description)=>setGroupDraft(prev=>({...prev,description}))}
+                    placeholder="补充文件夹用途或包含内容"
+                    placeholderTextColor={colors.textSecondary}
+                    multiline
+                    blurOnSubmit={false}
+                    textAlignVertical="top"
+                    onFocus={()=>setFocusedGroupField('description')}
+                  />
+                  <Pressable onPress={Keyboard.dismiss}>
+                    <Text style={s.optLbl}>所在书签</Text>
+                  </Pressable>
+                  <View style={s.targetChips}>
+                    {sectionCategories.map((cat)=>(<TouchableOpacity key={cat.name} style={[s.targetChip,groupDraft.category===cat.name&&{borderColor:cat.color,backgroundColor:`${cat.color}12`}]} onPress={()=>{Keyboard.dismiss();setGroupDraft(prev=>({...prev,category:cat.name}));}} activeOpacity={0.72}><Text style={[s.targetChipT,groupDraft.category===cat.name&&{color:cat.color}]}>{cat.label || cat.name}</Text></TouchableOpacity>))}
+                  </View>
+                  <Pressable onPress={Keyboard.dismiss}>
+                    <Text style={s.optLbl}>标签</Text>
+                  </Pressable>
+                  <TextInput
+                    ref={groupTagsRef}
+                    style={s.formInput}
+                    value={groupDraft.tags}
+                    onChangeText={(tags)=>setGroupDraft(prev=>({...prev,tags}))}
+                    placeholder="多个标签用逗号分隔"
+                    placeholderTextColor={colors.textSecondary}
+                    returnKeyType="done"
+                    onFocus={()=>setFocusedGroupField('tags')}
+                    onSubmitEditing={()=>Keyboard.dismiss()}
+                  />
+                  <View style={s.msActs}>
+                    <TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={closeGroupForm}><Text style={s.msBtnSecT}>取消</Text></TouchableOpacity>
+                    <TouchableOpacity style={[s.msBtn,s.msBtnPri]} onPress={saveGroupForm}><Text style={s.msBtnPriT}>{groupFormMode === 'create' ? '创建' : '保存'}</Text></TouchableOpacity>
+                  </View>
+                </ScrollView>
+                {!!focusedGroupField && (
+                  <View style={s.keyboardBar}>
+                    <TouchableOpacity
+                      style={[s.keyboardBarBtn, focusedGroupField === 'name' && s.keyboardBarBtnDisabled]}
+                      disabled={focusedGroupField === 'name'}
+                      onPress={()=>moveGroupFieldFocus(-1)}
+                      activeOpacity={0.72}
+                    >
+                      <MaterialCommunityIcons name="chevron-up" size={16} color={focusedGroupField === 'name' ? colors.textDisabled : colors.textSecondary} />
+                      <Text style={[s.keyboardBarText, focusedGroupField === 'name' && s.keyboardBarTextDisabled]}>上一项</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[s.keyboardBarBtn, focusedGroupField === 'tags' && s.keyboardBarBtnDisabled]}
+                      disabled={focusedGroupField === 'tags'}
+                      onPress={()=>moveGroupFieldFocus(1)}
+                      activeOpacity={0.72}
+                    >
+                      <Text style={[s.keyboardBarText, focusedGroupField === 'tags' && s.keyboardBarTextDisabled]}>下一项</Text>
+                      <MaterialCommunityIcons name="chevron-down" size={16} color={focusedGroupField === 'tags' ? colors.textDisabled : colors.textSecondary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.keyboardBarDone} onPress={()=>{Keyboard.dismiss();setFocusedGroupField(null);}} activeOpacity={0.78}>
+                      <Text style={s.keyboardBarDoneText}>完成</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            </KeyboardAvoidingView>
+          </View>
+        </Modal>
+      )}
+
+      {/* Knowledge group actions */}
+      {!!groupActionPoint && (
+        <Modal visible transparent animationType="fade" onRequestClose={()=>setGroupActionPoint(null)}>
+          <View style={s.moBottom}>
+            <TouchableOpacity style={s.mmBack} activeOpacity={1} onPress={()=>setGroupActionPoint(null)} />
+            <View style={[s.mm,{paddingBottom:Math.max(insets.bottom+16,24)}]}>
+              <View style={s.mmGrab} />
+              <View style={s.mmHead}><View style={s.mmHeadTxt}><Text style={s.mmTitle}>{groupActionPoint.name}</Text><Text style={s.mmSub}>管理这个文件夹</Text></View><TouchableOpacity style={s.mmClose} onPress={()=>setGroupActionPoint(null)}><MaterialCommunityIcons name="close" size={20} color={colors.textSecondary} /></TouchableOpacity></View>
+              {canEditGroup && (
+                <>
+                  <TouchableOpacity style={s.actionRow} onPress={()=>{const point=groupActionPoint;setGroupActionPoint(null);openGroupForm('edit',point);}} activeOpacity={0.78}><MaterialCommunityIcons name="pencil-outline" size={20} color={colors.primary} /><Text style={s.actionRowT}>重命名 / 编辑说明</Text></TouchableOpacity>
+                  <TouchableOpacity style={s.actionRow} onPress={()=>openMoveCategory('single', groupActionPoint)} activeOpacity={0.78}><MaterialCommunityIcons name="folder-move-outline" size={20} color={colors.primary} /><Text style={s.actionRowT}>迁移</Text></TouchableOpacity>
+                </>
+              )}
+              {canDeleteGroup && (
+                <TouchableOpacity style={[s.actionRow,s.actionRowDanger]} onPress={()=>deleteGroup(groupActionPoint)} activeOpacity={0.78}><MaterialCommunityIcons name="delete-outline" size={20} color={colors.error} /><Text style={[s.actionRowT,{color:colors.error}]}>删除文件夹</Text></TouchableOpacity>
+              )}
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* Move category modal */}
+      {moveCategoryVisible && (
+        <Modal visible transparent animationType="fade" onRequestClose={closeMoveCategory}>
+          <View style={s.mo}>
+            <View style={s.ms}>
+              <View style={s.msHead}>
+                <View style={s.msHeadTxt}>
+                  <Text style={s.msT}>迁移</Text>
+                  <Text style={s.moveContextText}>{moveContext?.title || '选择目标书签'}</Text>
+                </View>
+                <TouchableOpacity onPress={closeMoveCategory}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity>
+              </View>
+              <ScrollView style={s.msScroll} contentContainerStyle={s.msScrollIn} showsVerticalScrollIndicator={false}>
+                {sectionCategories.map((cat)=>(<TouchableOpacity key={cat.name} style={s.moveRow} onPress={()=>moveGroupsToCategory(cat.name)} activeOpacity={0.74}><View style={[s.moveIcon,{backgroundColor:`${cat.color}16`}]}><MaterialCommunityIcons name={cat.icon} size={20} color={cat.color} /></View><View style={s.moveBody}><Text style={s.moveTitle}>{cat.label || cat.name}</Text><Text style={s.moveMeta}>{(categoryGroups[cat.name] || []).length} 个文件夹</Text></View><MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} /></TouchableOpacity>))}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* Batch delete confirm */}
+      {batchDeleteConfirmVisible && (
+        <Modal visible transparent animationType="fade" onRequestClose={()=>setBatchDeleteConfirmVisible(false)}>
+          <View style={s.mo}>
+            <View style={s.confirmCard}>
+              <View style={s.confirmIcon}>
+                <MaterialCommunityIcons name="delete-alert-outline" size={24} color={colors.error} />
+              </View>
+              <Text style={s.confirmTitle}>删除所选文件夹</Text>
+              <Text style={s.confirmText}>将删除 {selectedPoints.length} 个文件夹。资料库原始文件不会从公共资料库删除，但当前科室页中的这些文件夹会移除。</Text>
+              <View style={s.confirmActions}>
+                <TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={()=>setBatchDeleteConfirmVisible(false)} activeOpacity={0.76}>
+                  <Text style={s.msBtnSecT}>取消</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[styles.modalButton, styles.saveButton, { backgroundColor: professionColor }]} onPress={applyTagFilter}>
-                  <Text style={styles.saveButtonText}>应用筛选</Text>
+                <TouchableOpacity style={[s.msBtn,s.confirmDeleteBtn]} onPress={confirmBatchDelete} activeOpacity={0.76}>
+                  <Text style={s.msBtnPriT}>删除所选</Text>
                 </TouchableOpacity>
               </View>
             </View>
           </View>
-        )}
-      </ScrollView>
+        </Modal>
+      )}
+
+      {/* Import/Export Modal */}
+      <Modal visible={showImportExportModal} transparent animationType="fade" onRequestClose={()=>setShowImportExportModal(false)}>
+        <View style={s.mo}>
+          <View style={s.ms}>
+            <View style={s.msHead}><Text style={s.msT}>{importExportMode==='import'?`导入为文件夹 · ${selectedBookmarkLabel}`:'打包导出'}</Text><TouchableOpacity onPress={()=>setShowImportExportModal(false)}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity></View>
+            {importExportMode==='import'?(
+              <ScrollView style={s.msScroll} contentContainerStyle={s.msScrollIn} showsVerticalScrollIndicator={false}>
+                <View style={s.capNote}><MaterialCommunityIcons name="cellphone-check" size={22} color={colors.primary} /><View style={s.capNoteTxt}><Text style={s.capNoteTi}>手机端支持批量选择文件</Text><Text style={s.capNoteTx}>可一次选择多个文件并生成一个文件夹，默认加入「{selectedBookmarkLabel}」。受系统限制，整文件夹导入仅在电脑端提供。</Text></View></View>
+                <View style={s.optGrp}><Text style={s.optLbl}>选择资料文件</Text>
+                  <TouchableOpacity style={s.fuBtn} onPress={selectFiles}><MaterialCommunityIcons name="file-multiple-outline" size={28} color={colors.primary} /><Text style={[s.fuBtnT,{color:colors.primary}]}>选择多个文件</Text><Text style={s.fuBtnH}>PDF、Word、Markdown、CSV、Excel</Text></TouchableOpacity>
+                  {Platform.OS==='web'&&(<TouchableOpacity style={s.fdBtn} onPress={handleImportFolder}><MaterialCommunityIcons name="folder-upload-outline" size={20} color={colors.text} /><View style={s.fdBtnTxt}><Text style={s.fdBtnTi}>从整个文件夹导入</Text><Text style={s.fdBtnCap}>电脑端专用，保留文件夹分组</Text></View><MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} /></TouchableOpacity>)}
+                </View>
+                {pendingImportFiles.length>0&&(<View style={s.sfPanel}><View style={s.sfHead}><Text style={s.optLbl}>已选择</Text><Text style={[s.sfCnt,{color:colors.primary}]}>{pendingImportFiles.length} 个文件</Text></View>{pendingImportFiles.slice(0,5).map((f,i)=>(<View key={`${f.name}-${i}`} style={s.sfRow}><MaterialCommunityIcons name="file-outline" size={18} color={colors.textSecondary} /><Text style={s.sfName} numberOfLines={1}>{f.name}</Text><Text style={s.sfSize}>{formatFileSize(f.size||0)}</Text></View>))}{pendingImportFiles.length>5&&<Text style={s.sfMore}>另有 {pendingImportFiles.length-5} 个文件</Text>}</View>)}
+                {importErrors.length>0&&(<View style={s.errSec}><View style={s.errHead}><MaterialCommunityIcons name="alert-circle" size={16} color={colors.error} /><Text style={s.errT}>部分文件未加入</Text></View>{importErrors.map((e,i)=><Text key={i} style={s.errTx}>{e}</Text>)}</View>)}
+                {importStatus&&(<View style={s.stSec}><View style={s.stHead}><Text style={s.stT}>{importStatus==='uploading'?'上传中...':importStatus==='validating'?'验证中...':importStatus==='processing'?'处理中...':importStatus==='completed'?'导入完成':'导入失败'}</Text><MaterialCommunityIcons name={importStatus==='uploading'?'cloud-upload':importStatus==='validating'?'check-circle':importStatus==='processing'?'cog':importStatus==='completed'?'check-circle':'alert-circle'} size={20} color={importStatus==='completed'?colors.success:importStatus==='error'?colors.error:colors.primary} /></View>{importProgress>0&&(<View style={s.progC}><View style={s.progB}><View style={[s.progF,{width:`${importProgress}%`,backgroundColor:importStatus==='error'?colors.error:colors.primary}]} /></View><Text style={[s.progT,importStatus==='error'&&{color:colors.error}]}>{importProgress}%</Text></View>)}</View>)}
+                <View style={s.msActs}><TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={()=>setShowImportExportModal(false)}><Text style={s.msBtnSecT}>取消</Text></TouchableOpacity><TouchableOpacity style={[s.msBtn,s.msBtnPri,{backgroundColor:pendingImportFiles.length>0?colors.primary:colors.border}]} disabled={pendingImportFiles.length===0||importStatus==='processing'} onPress={importFiles}><Text style={s.msBtnPriT}>{pendingImportFiles.length>0?`导入 ${pendingImportFiles.length} 个文件`:'请先选择文件'}</Text></TouchableOpacity></View>
+              </ScrollView>
+            ):(
+              <ScrollView style={s.msScroll} contentContainerStyle={s.msScrollIn} showsVerticalScrollIndicator={false}>
+                <View style={s.expFmt}><MaterialCommunityIcons name="folder-zip-outline" size={22} color={colors.primary} /><View style={s.expFmtTxt}><Text style={s.expFmtEy}>输出格式</Text><Text style={s.expFmtTi}>ZIP 压缩包</Text></View><Text style={s.expFmtMeta}>保留目录结构</Text></View>
+                <View style={s.optGrp}><Text style={s.optLbl}>导出范围</Text>
+                  <View style={s.expScopeRow}>
+                    <TouchableOpacity style={[s.expScopeOpt,exportScope==='all'&&{borderColor:colors.primary,backgroundColor:colors.primary+'12'}]} onPress={()=>setExportScope('all')}><MaterialCommunityIcons name={exportScope==='all'?'radiobox-marked':'radiobox-blank'} size={20} color={exportScope==='all'?colors.primary:colors.textSecondary} /><View><Text style={s.expScopeTi}>当前科室全部资料</Text><Text style={s.expScopeCap}>{knowledgePoints.length} 个文件夹，完整打包</Text></View></TouchableOpacity>
+                    <TouchableOpacity style={[s.expScopeOpt,exportScope==='selected'&&{borderColor:colors.primary,backgroundColor:colors.primary+'12'}]} onPress={()=>setExportScope('selected')}><MaterialCommunityIcons name={exportScope==='selected'?'radiobox-marked':'radiobox-blank'} size={20} color={exportScope==='selected'?colors.primary:colors.textSecondary} /><View><Text style={s.expScopeTi}>选择文件夹</Text><Text style={s.expScopeCap}>只打包勾选内容</Text></View></TouchableOpacity>
+                  </View>
+                </View>
+                {exportScope==='selected'&&(<View style={s.optGrp}><Text style={s.optLbl}>选择文件夹</Text><View style={s.kpSelList}>{knowledgePoints.map(p=>(<TouchableOpacity key={p.id} style={s.kpSelI} onPress={()=>toggleExpSel(p.id)}><MaterialCommunityIcons name={isExpSel(p.id)?'checkbox-marked':'checkbox-blank-outline'} size={20} color={isExpSel(p.id)?colors.primary:colors.textSecondary} /><Text style={[s.kpSelT,isExpSel(p.id)&&s.kpSelTSel]}>{p.name}</Text><Text style={s.kpSelMeta}>{p.fileCount} 个文件</Text></TouchableOpacity>))}</View></View>)}
+                <View style={s.optGrp}><Text style={s.optLbl}>资料包包含</Text>{[['file-multiple-outline','所有原始资料文件'],['folder-multiple-outline','文件夹目录结构'],['history','版本、标签和更新时间']].map(([ico,lb])=>(<View key={lb} style={s.expOpt}><MaterialCommunityIcons name="check-circle" size={19} color={colors.success} /><MaterialCommunityIcons name={ico} size={19} color={colors.textSecondary} /><Text style={s.expOptT}>{lb}</Text></View>))}</View>
+                {exportStatus==='processing'&&(<View style={s.stSec}><View style={s.stHead}><Text style={s.stT}>正在收集文件并压缩...</Text><MaterialCommunityIcons name="folder-sync-outline" size={20} color={colors.primary} /></View><View style={s.progC}><View style={s.progB}><View style={[s.progF,{width:`${exportProgress}%`,backgroundColor:colors.primary}]} /></View><Text style={s.progT}>{exportProgress}%</Text></View></View>)}
+                {exportResult&&exportStatus!=='processing'&&(<View style={[s.expRes,exportStatus==='error'&&s.expResErr]}><MaterialCommunityIcons name={exportStatus==='error'?'alert-circle-outline':Platform.OS==='web'?'download-circle-outline':'cellphone-arrow-down'} size={24} color={exportStatus==='error'?colors.error:colors.success} /><View style={s.expResTxt}><Text style={[s.expResTi,exportStatus==='error'&&{color:colors.error}]}>{exportStatus==='error'?'导出失败':Platform.OS==='web'?'已开始下载':'已交给手机系统'}</Text><Text style={s.expResMsg}>{exportResult.message}</Text>{exportStatus==='completed'&&<Text style={s.expResMeta}>已写入 {exportResult.includedFileCount}/{exportResult.requestedFileCount} 个可读取原文件{exportResult.unavailableFileCount>0?`，${exportResult.unavailableFileCount} 个原型索引附缺失说明`:''}</Text>}</View></View>)}
+                <View style={s.msActs}><TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={()=>setShowImportExportModal(false)}><Text style={s.msBtnSecT}>取消</Text></TouchableOpacity><TouchableOpacity style={[s.msBtn,s.msBtnPri,{backgroundColor:colors.primary}]} disabled={exportStatus==='processing'} onPress={exportPkg}><Text style={s.msBtnPriT}>{exportStatus==='completed'?Platform.OS==='web'?'再次下载':'再次保存 / 分享':'生成并导出 ZIP'}</Text></TouchableOpacity></View>
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Tag modal */}
+      {showTagModal && (
+        <Modal visible transparent animationType="fade" onRequestClose={()=>setShowTagModal(false)}>
+          <View style={s.mo}><View style={s.tagMod}>
+            <View style={s.msHead}><Text style={s.msT}>编辑标签</Text><TouchableOpacity onPress={()=>setShowTagModal(false)}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity></View>
+            <View style={{marginBottom:20}}><Text style={{fontSize:14,color:colors.textSecondary,marginBottom:14}}>为资料添加标签</Text>
+              <View style={{flexDirection:'row',alignItems:'center',marginBottom:14}}><TextInput style={{flex:1,height:44,borderWidth:1,borderColor:colors.border,borderRadius:8,paddingHorizontal:12,fontSize:15,color:colors.text,backgroundColor:colors.surfaceSoft}} placeholder="输入标签..." placeholderTextColor={colors.textSecondary} value={tagInput} onChangeText={setTagInput} onSubmitEditing={addTag} returnKeyType="done" /><TouchableOpacity style={{width:40,height:40,borderRadius:8,backgroundColor:colors.primary,alignItems:'center',justifyContent:'center'}} onPress={addTag}><MaterialCommunityIcons name="plus" size={20} color={colors.white} /></TouchableOpacity></View>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>{tags.map((t,i)=>(<View key={i} style={{flexDirection:'row',alignItems:'center',paddingHorizontal:12,paddingVertical:6,borderRadius:6,backgroundColor:colors.primary+'10',gap:6}}><Text style={{fontSize:14,fontWeight:'500',color:colors.primary}}>{t}</Text><TouchableOpacity onPress={()=>removeTag(t)}><MaterialCommunityIcons name="close-circle" size={16} color={colors.primary} /></TouchableOpacity></View>))}</View>
+            </View>
+            <View style={{flexDirection:'row',justifyContent:'flex-end',gap:12}}><TouchableOpacity style={{paddingHorizontal:20,paddingVertical:12,borderRadius:8,backgroundColor:colors.surfaceMuted}} onPress={()=>setShowTagModal(false)}><Text style={{fontSize:16,fontWeight:'600',color:colors.textSecondary}}>取消</Text></TouchableOpacity><TouchableOpacity style={{paddingHorizontal:20,paddingVertical:12,borderRadius:8,backgroundColor:colors.primary}} onPress={saveTags}><Text style={{fontSize:16,fontWeight:'600',color:colors.white}}>保存</Text></TouchableOpacity></View>
+          </View></View>
+        </Modal>
+      )}
+
+      {/* Tag filter modal */}
+      {showTagFilter && (
+        <Modal visible transparent animationType="fade" onRequestClose={()=>setShowTagFilter(false)}>
+          <View style={s.mo}><View style={s.tagMod}>
+            <View style={s.msHead}><Text style={s.msT}>标签筛选</Text><TouchableOpacity onPress={()=>setShowTagFilter(false)}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity></View>
+            <ScrollView style={{maxHeight:300}}>{allTags.length>0?allTags.map((t,i)=>(<TouchableOpacity key={i} style={[{flexDirection:'row',alignItems:'center',padding:12,borderRadius:8,marginBottom:8},selectedTags.includes(t)&&{backgroundColor:colors.primary+'10'}]} onPress={()=>toggleTagSel(t)}><View style={[{width:20,height:20,borderRadius:4,borderWidth:2,borderColor:colors.border,alignItems:'center',justifyContent:'center',marginRight:12},selectedTags.includes(t)&&{borderColor:colors.primary,backgroundColor:colors.primary}]}>{selectedTags.includes(t)&&<MaterialCommunityIcons name="check" size={16} color={colors.white} />}</View><Text style={[{fontSize:16,color:colors.text},selectedTags.includes(t)&&{color:colors.primary,fontWeight:'600'}]}>{t}</Text></TouchableOpacity>)):<View style={{alignItems:'center',padding:40}}><MaterialCommunityIcons name="tag-outline" size={48} color={colors.border} /><Text style={{fontSize:18,fontWeight:'600',color:colors.textSecondary,marginTop:16,marginBottom:8}}>暂无标签</Text></View>}</ScrollView>
+            <View style={{flexDirection:'row',justifyContent:'flex-end',gap:12,marginTop:20}}><TouchableOpacity style={{paddingHorizontal:20,paddingVertical:12,borderRadius:8,backgroundColor:colors.surfaceMuted}} onPress={clearTagFilter}><Text style={{fontSize:16,fontWeight:'600',color:colors.textSecondary}}>清除</Text></TouchableOpacity><TouchableOpacity style={{paddingHorizontal:20,paddingVertical:12,borderRadius:8,backgroundColor:colors.primary}} onPress={applyTagFilter}><Text style={{fontSize:16,fontWeight:'600',color:colors.white}}>应用筛选</Text></TouchableOpacity></View>
+          </View></View>
+        </Modal>
       )}
     </View>
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F5F7FA',
-  },
-  // 顶部导航栏
-  topNavBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-    paddingTop: Platform.OS === 'ios' ? 56 : 48,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E1E8ED',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-    width: '100%',
-    zIndex: 100,
-  },
-  // 标签相关样式
-  tagsContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginTop: 8,
-    gap: 8,
-  },
-  tag: {
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 12,
-    backgroundColor: '#E5E7EB',
-  },
-  tagText: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#6B7280',
-  },
-  tagEditButton: {
-    padding: 8,
-    marginRight: 8,
-  },
-  // 标签编辑模态框样式
-  modalOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 1000,
-  },
-  modalContent: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 24,
-    width: '80%',
-    maxWidth: 400,
-    borderWidth: 2,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#1F2937',
-  },
-  modalBody: {
-    marginBottom: 24,
-  },
-  modalSubtitle: {
-    fontSize: 14,
-    color: '#6B7280',
-    marginBottom: 16,
-  },
-  tagInputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  tagInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 16,
-    marginRight: 8,
-  },
-  addTagButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 8,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  tagsList: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  tagItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
-    gap: 6,
-  },
-  tagItemText: {
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  modalFooter: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 12,
-  },
-  modalButton: {
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 8,
-  },
-  cancelButton: {
-    backgroundColor: '#F3F4F6',
-  },
-  cancelButtonText: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#6B7280',
-  },
-  saveButton: {
-    backgroundColor: '#3B82F6',
-  },
-  saveButtonText: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  // 标签筛选相关样式
-  tagBadge: {
-    position: 'absolute',
-    top: -4,
-    right: -4,
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: '#3B82F6',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  tagBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  tagFilterList: {
-    maxHeight: 300,
-  },
-  tagFilterItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: 8,
-    marginBottom: 8,
-  },
-  tagFilterCheckbox: {
-    width: 20,
-    height: 20,
-    borderRadius: 4,
-    borderWidth: 2,
-    borderColor: '#D1D5DB',
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-  tagFilterText: {
-    fontSize: 16,
-    color: '#1F2937',
-  },
-  emptyTagsContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 40,
-  },
-  emptyTagsText: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#6B7280',
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  emptyTagsSubtext: {
-    fontSize: 14,
-    color: '#9CA3AF',
-    textAlign: 'center',
-    lineHeight: 20,
-  },
-  // 加载动效样式
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 40,
-  },
-  loadingIndicator: {
-    width: 80,
-    height: 80,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  loadingText: {
-    marginTop: 16,
-    fontSize: 16,
-    color: '#6B7280',
-  },
-  backButton: {
-    padding: 12,
-    borderRadius: 12,
-    backgroundColor: '#F3F4F6',
-  },
-  topNavTitle: {
-    fontSize: 22,
-    fontWeight: '700',
-    color: '#2C3E50',
-  },
-  topNavRight: {
-    padding: 16,
-    borderRadius: 12,
-  },
-  content: {
-    flex: 1,
-    padding: 16,
-    paddingBottom: 100,
-  },
-  // 搜索栏
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    paddingHorizontal: 16,
-    marginBottom: 16,
-    borderWidth: 1.5,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  searchIcon: {
-    marginRight: 12,
-  },
-  searchPlaceholder: {
-    flex: 1,
-    fontSize: 16,
-    color: '#9CA3AF',
-  },
-  searchButton: {
-    padding: 8,
-    borderRadius: 8,
-  },
-  // 可展开搜索样式
-  searchToggleButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
-  },
-  searchExpandContainer: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    borderWidth: 1.5,
-    paddingHorizontal: 14,
-    height: 44,
-  },
-  // 权限标识
-  permissionSection: {
-    marginBottom: 16,
-  },
-  permissionBadge: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 16,
-    alignSelf: 'flex-start',
-  },
-  permissionText: {
-    fontSize: 12,
-    fontWeight: '500',
-  },
-
-  // 知识点网格
-  knowledgeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-  },
-  // 知识篮子容器
-  knowledgeBasketContainer: {
-    backgroundColor: '#E1E8ED',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 24,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 12,
-    elevation: 5,
-  },
-  // 知识点列表
-  knowledgeList: {
-    flexDirection: 'column',
-    maxHeight: 400,
-  },
-  // 知识点列表内容
-  knowledgeListContent: {
-    paddingBottom: 16,
-  },
-  // 知识点卡片
-  knowledgeCard: {
-    width: '100%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E1E8ED',
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  // 最后一个卡片
-  knowledgeCardLast: {
-    borderBottomWidth: 1,
-  },
-  // 标签
-  knowledgeTag: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#3B82F6',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  // 标签文本
-  knowledgeTagText: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  // 知识点内容
-  knowledgeContent: {
-    flex: 1,
-  },
-  knowledgeName: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#2C3E50',
-    lineHeight: 24,
-  },
-  knowledgeMeta: {
-    fontSize: 12,
-    color: '#6B7280',
-  },
-  checkbox: {
-    position: 'absolute',
-    top: '50%',
-    right: 16,
-    marginTop: -12, // 向上偏移一半高度，实现垂直居中
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: '#9CA3AF', // 灰色边框
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 3,
-    zIndex: 100,
-  },
-
-
-  // 最近访问
-  recentSection: {
-    marginBottom: 24,
-  },
-  recentList: {
-    paddingVertical: 8,
-    gap: 12,
-  },
-  recentCard: {
-    width: 200,
-    marginRight: 12,
-  },
-  recentCardContent: {
-    backgroundColor: '#FFFFFF',
-    padding: 16,
-    borderRadius: 12,
-    borderLeftWidth: 3,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  recentCardTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#1F2937',
-    marginBottom: 4,
-  },
-  recentCardMeta: {
-    fontSize: 12,
-    color: '#6B7280',
-  },
-  actionButtons: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 20,
-    flexWrap: 'wrap',
-  },
-
-  searchContainer: {
-    flex: 1,
-    minWidth: 200,
-  },
-  actionButton: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 14,
-    paddingHorizontal: 10,
-    borderRadius: 14,
-    gap: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    elevation: 3,
-    minHeight: 52,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  actionButtonActive: {
-    backgroundColor: '#3B82F6',
-    borderColor: '#3B82F6',
-  },
-  actionButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#6B7280',
-  },
-  actionButtonTextActive: {
-    color: '#FFFFFF',
-  },
-  filesSection: {
-    marginBottom: 24,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  sectionHeaderRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 12,
-    padding: 8,
-  },
-  sortButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: '#F3F4F6',
-  },
-  sortButtonText: {
-    fontSize: 14,
-    color: '#6B7280',
-    fontWeight: '500',
-  },
-  clearSearchButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    marginRight: 12,
-  },
-  clearSearchText: {
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  // 批量操作
-  selectAllButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 8,
-  },
-  //圆形全选框样式
-  circularSelectAll: {
-    padding: 4,
-  },
-  selectAllText: {
-    fontSize: 14,
-    color: '#1F2937',
-    fontWeight: '500',
-  },
-  selectedCountText: {
-    fontSize: 14,
-    color: '#6B7280',
-    marginRight: 12,
-  },
-  batchDeleteButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  batchDeleteText: {
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  //圆删除按钮样式
-  circularDeleteButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#EF4444',
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#EF4444',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 6,
-    elevation: 6,
-  },
-  checkbox: {
-    padding: 4,
-  },
-  //圆形勾选框样式 - 参考文件详情页设计
-  circularCheckbox: {
-    padding: 4,
-  },
-  sectionTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#374151', // 深灰色，更专业
-    letterSpacing: -0.5,
-  },
-  // 知识篮子标题
-  basketHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-  },
-  basketTitleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  basketTitleDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#3B82F6',
-    marginRight: 8,
-  },
-  basketTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#1F2937',
-  },
-  basketDropdown: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  basketDropdownText: {
-    fontSize: 14,
-    color: '#6B7280',
-  },
-  sectionSubtitle: {
-    fontSize: 14,
-    color: '#6B7280',
-  },
-  viewAllButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 8,
-    borderRadius: 8,
-  },
-  viewAllText: {
-    fontSize: 14,
-    fontWeight: '500',
-    marginRight: 4,
-  },
-  knowledgeGrid: {
-    flex: 1,
-    marginTop: 16,
-  },
-  knowledgeGridContent: {
-    paddingBottom: 100,
-    gap: 16,
-    flexDirection: 'column',
-  },
-  knowledgeCard: {
-    width: '100%',
-    backgroundColor: '#FFFFFF',
-    padding: 20,
-    borderRadius: 20,
-    marginBottom: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 12,
-    elevation: 5,
-    borderWidth: 1,
-    borderColor: '#F3F4F6',
-    transition: 'all 0.2s ease-in-out',
-  },
-  knowledgeCardContent: {
-    flex: 1,
-  },
-  knowledgeInfo: {
-    flex: 1,
-  },
-  knowledgeName: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#111827',
-    letterSpacing: -0.1,
-    lineHeight: 26,
-    marginBottom: 4,
-  },
-  knowledgeDescription: {
-    fontSize: 14,
-    color: '#6B7280',
-    lineHeight: 20,
-    marginBottom: 8,
-  },
-  knowledgeMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-  },
-  metaItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  metaText: {
-    fontSize: 12,
-    color: '#9CA3AF',
-  },
-  knowledgeHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  statusBadgeText: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-
-  knowledgeCardRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  manageButton: {
-    padding: 8,
-    borderRadius: 8,
-  },
-  emptyIconContainer: {
-    width: 128,
-    height: 128,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20,
-  },
-  emptyContainer: {
-    padding: 64,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyText: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#6B7280',
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  emptySubtext: {
-    fontSize: 14,
-    color: '#9CA3AF',
-    textAlign: 'center',
-  },
-  // 容器右上角删除按钮
-  containerDeleteButton: {
-    width: 40, // 稍小一些的尺寸
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#EF4444', // 红色
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#EF4444',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.4,
-    shadowRadius: 6,
-    elevation: 6,
-    zIndex: 1000,
-  },
-  // 删除悬浮按钮（保留，但不再使用）
-  deleteFloatingButton: {
-    position: 'absolute',
-    right: 20,
-    bottom: 100,
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#EF4444', // 红色
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#EF4444',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 8,
-    elevation: 8,
-    zIndex: 1000,
-  },
-  // 数量徽章
-  deleteBadge: {
-    position: 'absolute',
-    top: -5,
-    right: -5,
-    minWidth: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: '#DC2626', // 深红色
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  deleteBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  emptyButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 12,
-    marginTop: 24,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  emptyButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  activitySection: {
-    marginBottom: 24,
-  },
-  activityList: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  activityItem: {
-    flexDirection: 'row',
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F3F4F6',
-  },
-  activityIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 16,
-  },
-  activityContent: {
-    flex: 1,
-  },
-  activityHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  activityText: {
-    fontSize: 14,
-    color: '#374151',
-  },
-  activityFile: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#1F2937',
-    marginBottom: 4,
-  },
-  activityTime: {
-    fontSize: 12,
-    color: '#9CA3AF',
-  },
-  
-  // 导入导出模态框
-  modalOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 1000,
-  },
-  modalContainer: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    width: '90%',
-    maxWidth: 500,
-    maxHeight: '80%',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 8,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#1F2937',
-  },
-  modalCloseButton: {
-    padding: 4,
-  },
-  tabContainer: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: 16,
-    alignItems: 'center',
-  },
-  tabActive: {
-    borderBottomWidth: 2,
-    borderBottomColor: '#3B82F6',
-  },
-  tabText: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#6B7280',
-  },
-  tabTextActive: {
-    color: '#3B82F6',
-    fontWeight: '600',
-  },
-  modalContent: {
-    padding: 20,
-    maxHeight: 400,
-  },
-  optionGroup: {
-    marginBottom: 24,
-  },
-  optionLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#374151',
-    marginBottom: 12,
-  },
-  radioGroup: {
-    flexDirection: 'row',
-    gap: 20,
-  },
-  radioOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  radioOptionActive: {
-    // 激活状态样式
-  },
-  radioButton: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: '#D1D5DB',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  radioButtonActive: {
-    borderColor: '#3B82F6',
-  },
-  radioButtonInner: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: '#3B82F6',
-  },
-  radioLabel: {
-    fontSize: 14,
-    color: '#4B5563',
-  },
-  radioLabelActive: {
-    color: '#3B82F6',
-    fontWeight: '500',
-  },
-  fileUploadButton: {
-    borderWidth: 2,
-    borderColor: '#E5E7EB',
-    borderStyle: 'dashed',
-    borderRadius: 12,
-    padding: 32,
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#F9FAFB',
-  },
-  fileUploadText: {
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  fileUploadHint: {
-    fontSize: 14,
-    color: '#6B7280',
-  },
-  statusSection: {
-    marginBottom: 20,
-    padding: 16,
-    backgroundColor: '#F9FAFB',
-    borderRadius: 12,
-  },
-  statusTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#374151',
-    marginBottom: 12,
-  },
-  progressContainer: {
-    gap: 8,
-  },
-  progressBar: {
-    height: 8,
-    backgroundColor: '#E5E7EB',
-    borderRadius: 4,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 4,
-  },
-  progressText: {
-    fontSize: 12,
-    color: '#6B7280',
-    textAlign: 'right',
-  },
-  errorSection: {
-    marginTop: 12,
-    padding: 12,
-    backgroundColor: '#FEF2F2',
-    borderRadius: 8,
-  },
-  errorTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#DC2626',
-    marginBottom: 8,
-  },
-  errorText: {
-    fontSize: 13,
-    color: '#DC2626',
-    marginBottom: 4,
-  },
-  statusHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  errorHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 8,
-  },
-  successSection: {
-    marginTop: 12,
-    padding: 12,
-    backgroundColor: '#F0FDF4',
-    borderRadius: 8,
-    borderLeftWidth: 4,
-  },
-  successHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 6,
-  },
-  successTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  successText: {
-    fontSize: 13,
-    color: '#166534',
-    lineHeight: 18,
-  },
-
-  exportOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 8,
-  },
-  exportOptionText: {
-    fontSize: 14,
-    color: '#4B5563',
-  },
-  modalActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 12,
-    marginTop: 24,
-  },
-  modalButton: {
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 8,
-    minWidth: 100,
-    alignItems: 'center',
-  },
-  modalButtonPrimary: {
-    backgroundColor: '#3B82F6',
-  },
-  modalButtonSecondary: {
-    backgroundColor: '#F3F4F6',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  modalButtonPrimaryText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-  modalButtonSecondaryText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#4B5563',
-  },
-  // 搜索栏样式
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  searchIcon: {
-    marginRight: 10,
-  },
-  searchInput: {
-    flex: 1,
-    paddingVertical: 12,
-    fontSize: 16,
-    color: '#1F2937',
-  },
-  searchButton: {
-    padding: 10,
-    borderRadius: 8,
-    marginLeft: 8,
-  },
-  clearButton: {
-    padding: 8,
-    marginLeft: 8,
-  },
-  searchInputWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    flex: 1,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-  },
-  searchInput: {
-    flex: 1,
-    paddingVertical: 12,
-    paddingHorizontal: 8,
-    fontSize: 16,
-    color: '#1F2937',
-  },
-  searchIcon: {
-    marginRight: 8,
-    color: '#9CA3AF',
-  },
-  clearSearchButton: {
-    padding: 6,
-    marginLeft: 8,
-  },
-  searchSubmitButton: {
-    padding: 10,
-    borderRadius: 8,
-    marginLeft: 8,
-  },
+// ---- Styles ----
+const s = StyleSheet.create({
+  ct:{flex:1,backgroundColor:colors.background},
+  ws:{flex:1,position:'relative'},
+  // Top bar
+  tb:{flexDirection:'row',alignItems:'center',paddingHorizontal:16,paddingVertical:10,backgroundColor:colors.surface,borderBottomWidth:1,borderBottomColor:colors.border},
+  tbBack:{minWidth:76,maxWidth:118,height:40,flexDirection:'row',alignItems:'center',justifyContent:'center',paddingHorizontal:9,borderRadius:20,backgroundColor:colors.white,borderWidth:1,borderColor:colors.border},
+  tbBackLbl:{flexShrink:1,marginLeft:2,fontSize:12,fontWeight:'700',color:colors.text},
+  tbCenter:{flex:1,marginHorizontal:12,minWidth:0},
+  tbEyebrow:{color:colors.textSecondary,fontSize:11,marginBottom:2},
+  tbTitle:{fontSize:20,fontWeight:'800',color:colors.text},
+  tbSearch:{width:40,height:40,borderRadius:20,alignItems:'center',justifyContent:'center',backgroundColor:colors.surfaceMuted,borderWidth:1,borderColor:colors.border},
+  // Search
+  sr:{paddingHorizontal:14,paddingVertical:8,backgroundColor:colors.surfaceSoft,borderBottomWidth:1,borderBottomColor:colors.borderSoft},
+  siw:{flexDirection:'row',alignItems:'center',backgroundColor:colors.surface,borderRadius:8,borderWidth:1,paddingHorizontal:12,height:42},
+  si:{flex:1,fontSize:14,color:colors.text},
+  // Summary
+  su:{flexDirection:'row',alignItems:'center',paddingHorizontal:14,paddingVertical:10,borderBottomWidth:1,borderBottomColor:colors.borderSoft,backgroundColor:colors.surfaceSoft},
+  suIco:{width:34,height:34,borderRadius:8,alignItems:'center',justifyContent:'center',marginRight:10},
+  suTxt:{fontSize:13,fontWeight:'600',color:colors.textSecondary,flex:1},
+  // Desktop layout
+  dl:{flex:1,flexDirection:'row',minHeight:0},
+  // Bookmark bar
+  bb:{width:86,flexShrink:0,borderRightWidth:1,borderRightColor:colors.borderSoft,overflow:'hidden',position:'relative'},
+  wheelScroll:{flex:1,zIndex:2,overflow:'visible',touchAction:'none'},
+  wheelScrollPaused:{opacity:0.54},
+  wheelTrack:{position:'relative'},
+  wheelSelectedSlot:{position:'absolute',top:5,left:7,right:22,zIndex:1,borderRadius:999,borderWidth:1,overflow:'hidden',shadowColor:shadows.elevated.shadowColor,shadowOffset:{width:0,height:1},shadowOpacity:0.015,shadowRadius:2,elevation:0},
+  wheelFiberIndicator:{position:'absolute',top:10,bottom:12,right:0,width:20,borderRadius:999,zIndex:6,overflow:'hidden',alignItems:'center',shadowOffset:{width:0,height:0},shadowOpacity:0.1,shadowRadius:3,elevation:1},
+  wheelSliderThumb:{position:'absolute',top:14,left:2,width:16,borderRadius:999,alignItems:'center',shadowOffset:{width:0,height:0},shadowOpacity:0.14,shadowRadius:3,elevation:2},
+  wheelSliderThumbCore:{width:2,flex:1,borderRadius:999,backgroundColor:'rgba(255,255,255,0.42)',marginVertical:6},
+  bkWrap:{height:64,justifyContent:'center',paddingLeft:7,paddingRight:22},
+  bk:{minHeight:54,borderRadius:9,alignItems:'center',justifyContent:'center',paddingVertical:6,paddingHorizontal:0,gap:2},
+  bkTextStack:{width:'100%',alignItems:'center',justifyContent:'center',position:'relative'},
+  bkTextStackFull:{height:24},
+  bkTextStackShort:{height:34},
+  bkLbl:{fontSize:11,fontWeight:'500',color:colors.textSecondary,textAlign:'center',lineHeight:15},
+  bkLblShort:{fontSize:14,fontWeight:'500',color:colors.textSecondary,textAlign:'center',lineHeight:18},
+  wheelFadeTop:{position:'absolute',top:0,left:0,right:0,height:14,zIndex:3,backgroundColor:'rgba(255,255,255,0.2)'},
+  wheelFadeBottom:{position:'absolute',left:0,right:0,bottom:0,height:40,zIndex:3,backgroundColor:'rgba(255,255,255,0.78)'},
+  bookmarkManageDock:{minHeight:48,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:6,borderTopWidth:1,borderTopColor:colors.borderSoft,backgroundColor:colors.surface,paddingHorizontal:6},
+  bookmarkManageButton:{width:28,height:32,borderRadius:14,alignItems:'center',justifyContent:'center',backgroundColor:colors.surfaceSoft,borderWidth:1,borderColor:colors.borderSoft},
+  bookmarkManageButtonDelete:{backgroundColor:colors.errorSoft,borderColor:colors.borderSoft},
+  bookmarkManageButtonDisabled:{opacity:0.48},
+  // Content area
+  ca:{flex:1,backgroundColor:colors.background},
+  // Section header
+  sh:{flexDirection:'row',alignItems:'center',marginBottom:12,gap:7},
+  shDot:{width:10,height:10,borderRadius:5},
+  shT:{fontSize:17,fontWeight:'800',color:colors.text,flexShrink:0,minWidth:34},
+  shC:{fontSize:11,fontWeight:'700',color:colors.textSecondary,marginLeft:'auto',backgroundColor:colors.surfaceMuted,paddingHorizontal:7,paddingVertical:3,borderRadius:6},
+  shManageBtn:{minHeight:28,flexDirection:'row',alignItems:'center',borderRadius:8,borderWidth:1,borderColor:colors.primarySoft,backgroundColor:colors.primary+'0F',paddingHorizontal:7,gap:3},
+  shManageText:{fontSize:11,fontWeight:'800',color:colors.primary},
+  shSortBtn:{minHeight:28,flexDirection:'row',alignItems:'center',borderRadius:8,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surface,paddingHorizontal:7,gap:3},
+  shSortText:{fontSize:11,fontWeight:'700',color:colors.textSecondary},
+  syncNotice:{minHeight:58,flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:12,paddingVertical:10,borderRadius:10,borderWidth:1,borderColor:colors.warning+'33',backgroundColor:colors.warningSoft,marginBottom:12},
+  syncNoticeIcon:{width:34,height:34,borderRadius:9,alignItems:'center',justifyContent:'center',backgroundColor:colors.surface,borderWidth:1,borderColor:colors.warning+'22'},
+  syncNoticeBody:{flex:1,minWidth:0},
+  syncNoticeTitle:{fontSize:13,fontWeight:'900',color:colors.warningText},
+  syncNoticeText:{marginTop:2,fontSize:12,lineHeight:17,color:colors.textSecondary},
+  syncRetry:{minHeight:32,alignItems:'center',justifyContent:'center',paddingHorizontal:10,borderRadius:8,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.warning+'35'},
+  syncRetryDisabled:{opacity:0.5},
+  syncRetryText:{fontSize:12,fontWeight:'900',color:colors.warningText},
+  // Card
+  card:{backgroundColor:colors.surface,borderRadius:12,borderWidth:1,padding:16,marginBottom:0,...shadows.light},
+  cardRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginBottom:10},
+  cardName:{fontSize:15,fontWeight:'800',color:colors.text,flex:1},
+  cardActionCluster:{flexDirection:'row',alignItems:'center',gap:6,marginLeft:8},
+  cardFavorite:{width:30,height:30,borderRadius:15,alignItems:'center',justifyContent:'center',backgroundColor:colors.warningSoft,borderWidth:1,borderColor:colors.borderSoft},
+  cardFavoriteActive:{borderColor:colors.warning},
+  cardMore:{width:30,height:30,borderRadius:15,alignItems:'center',justifyContent:'center',backgroundColor:colors.surfaceMuted},
+  cardChk:{width:20,height:20,borderRadius:5,borderWidth:2,borderColor:colors.border,alignItems:'center',justifyContent:'center'},
+  hitRow:{flexDirection:'row',flexWrap:'wrap',gap:6,marginTop:-2,marginBottom:10},
+  hitChip:{maxWidth:'100%',minHeight:24,flexDirection:'row',alignItems:'center',paddingHorizontal:8,borderRadius:6,backgroundColor:colors.primarySoft,borderWidth:1,borderColor:colors.primary+'24'},
+  hitType:{fontSize:10,fontWeight:'800',color:colors.primary,marginRight:5},
+  hitText:{fontSize:11,fontWeight:'600',color:colors.textSecondary,maxWidth:170},
+  remoteHitNote:{minHeight:28,flexDirection:'row',alignItems:'center',gap:5,alignSelf:'flex-start',paddingHorizontal:8,borderRadius:7,backgroundColor:colors.surfaceMuted,borderWidth:1,borderColor:colors.borderSoft,marginBottom:8},
+  remoteHitNoteText:{fontSize:11,fontWeight:'800',color:colors.primary},
+  cardFR:{flexDirection:'row',alignItems:'center',marginBottom:5},
+  cardFD:{width:7,height:7,borderRadius:4,marginRight:10},
+  cardFN:{fontSize:13,color:colors.textSecondary,flex:1},
+  cardBot:{flexDirection:'row',alignItems:'center'},
+  cardDate:{fontSize:11,fontWeight:'600',color:colors.textSecondary},
+  // Mobile layout
+  ml:{flex:1},
+  mbs:{maxHeight:52,borderBottomWidth:1,borderBottomColor:colors.borderSoft,backgroundColor:colors.surface},
+  mbsIn:{paddingHorizontal:12,paddingVertical:8,gap:8,alignItems:'center'},
+  mb:{flexDirection:'row',alignItems:'center',paddingHorizontal:12,paddingVertical:6,borderRadius:16,borderWidth:1,borderColor:colors.borderSoft,gap:6,backgroundColor:colors.surfaceMuted},
+  mbT:{fontSize:12,fontWeight:'600',color:colors.textSecondary},
+  mbC:{fontSize:11,color:colors.textSecondary,backgroundColor:colors.borderSoft,paddingHorizontal:6,paddingVertical:1,borderRadius:8},
+  mc:{flex:1,padding:14},
+  // Empty
+  em:{alignItems:'center',padding:48},
+  emT:{marginTop:12,fontSize:14,fontWeight:'700',color:colors.textSecondary},
+  emActs:{marginTop:14,flexDirection:'row',flexWrap:'wrap',gap:8,justifyContent:'center'},
+  emPrimary:{minHeight:34,borderRadius:8,paddingHorizontal:13,alignItems:'center',justifyContent:'center',backgroundColor:colors.primary},
+  emPrimaryT:{fontSize:12,fontWeight:'800',color:colors.white},
+  emSecondary:{minHeight:34,borderRadius:8,paddingHorizontal:13,alignItems:'center',justifyContent:'center',backgroundColor:colors.surface,borderWidth:1,borderColor:colors.borderSoft},
+  emSecondaryT:{fontSize:12,fontWeight:'800',color:colors.textSecondary},
+  // Loading
+  lo:{position:'absolute',left:0,right:0,top:0,bottom:0,alignItems:'center',justifyContent:'center',backgroundColor:colors.background},
+  loT:{marginTop:12,fontSize:14,color:colors.textSecondary},
+  // Batch bar
+  bbar:{position:'absolute',left:10,right:10,bottom:0,flexDirection:'row',alignItems:'center',flexWrap:'wrap',paddingHorizontal:12,paddingVertical:10,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.primarySoft,borderRadius:14,gap:8,...shadows.strong},
+  bbarInfo:{flex:1,minWidth:98},
+  bbarTitle:{fontSize:13,fontWeight:'900',color:colors.text},
+  bbarT:{marginTop:2,fontSize:11,fontWeight:'800',color:colors.primary},
+  bbarA:{paddingHorizontal:14,paddingVertical:7,borderRadius:7,backgroundColor:colors.surfaceMuted},
+  bbarAT:{fontSize:12,fontWeight:'700',color:colors.textSecondary},
+  bbarDel:{flexDirection:'row',backgroundColor:colors.error,gap:4},
+  bbarDisabled:{opacity:0.42},
+  bbarDelT:{fontSize:12,fontWeight:'700',color:colors.white},
+  bbarDone:{paddingHorizontal:14,paddingVertical:7,borderRadius:7,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.borderSoft},
+  bbarDoneT:{fontSize:12,fontWeight:'800',color:colors.textSecondary},
+  // FAB
+  fab:{position:'absolute',right:22,width:56,height:56,borderRadius:28,backgroundColor:colors.primary,alignItems:'center',justifyContent:'center',...shadows.strong},
+  // Manage
+  mmBack:{...StyleSheet.absoluteFillObject,backgroundColor:'rgba(15,23,42,0.18)',zIndex:20},
+  mm:{position:'absolute',left:0,right:0,bottom:0,backgroundColor:colors.surface,borderTopLeftRadius:18,borderTopRightRadius:18,borderWidth:1,borderColor:colors.border,paddingTop:8,paddingHorizontal:16,zIndex:21,...shadows.strong},
+  mmGrab:{alignSelf:'center',width:42,height:4,borderRadius:2,backgroundColor:colors.border,marginBottom:12},
+  mmHead:{flexDirection:'row',alignItems:'center',marginBottom:14},
+  mmHeadTxt:{flex:1,minWidth:0},
+  mmTitle:{fontSize:17,fontWeight:'900',color:colors.text},
+  mmSub:{marginTop:3,fontSize:12,fontWeight:'600',color:colors.textSecondary},
+  mmClose:{width:36,height:36,borderRadius:18,alignItems:'center',justifyContent:'center',backgroundColor:colors.surfaceMuted,borderWidth:1,borderColor:colors.borderSoft},
+  mmGrid:{flexDirection:'row',flexWrap:'wrap',gap:10},
+  mmI:{width:'48%',minHeight:76,flexDirection:'row',alignItems:'center',paddingHorizontal:11,paddingVertical:12,borderRadius:10,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surfaceSoft},
+  mmIIco:{width:40,height:40,borderRadius:8,alignItems:'center',justifyContent:'center',backgroundColor:colors.primarySoft,marginRight:10},
+  mmITxt:{flex:1},
+  mmIT:{fontSize:13,fontWeight:'800',color:colors.text},
+  mmICap:{fontSize:11,color:colors.textSecondary,marginTop:2},
+  // Modal
+  mo:{position:'absolute',top:0,left:0,right:0,bottom:0,backgroundColor:'rgba(0,0,0,0.5)',justifyContent:'center',alignItems:'center',zIndex:1000},
+  moBottom:{position:'absolute',top:0,left:0,right:0,bottom:0,justifyContent:'flex-end',zIndex:1000},
+  kav:{width:'100%',alignItems:'center',justifyContent:'center'},
+  ms:{backgroundColor:colors.white,borderRadius:12,width:'90%',maxWidth:500,maxHeight:'88%',overflow:'hidden',borderWidth:1,borderColor:colors.border},
+  msHead:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',padding:20,borderBottomWidth:1,borderBottomColor:colors.border},
+  msHeadTxt:{flex:1,minWidth:0,paddingRight:12},
+  msT:{fontSize:18,fontWeight:'700',color:colors.text},
+  msSub:{marginTop:3,fontSize:12,fontWeight:'600',color:colors.textSecondary},
+  headerMiniBtn:{minHeight:34,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,paddingHorizontal:10,borderRadius:8,borderWidth:1,borderColor:colors.primarySoft,backgroundColor:colors.primary+'0E',marginRight:10},
+  headerMiniBtnT:{fontSize:12,fontWeight:'900',color:colors.primary},
+  msScroll:{flexShrink:1,width:'100%'},
+  msScrollIn:{padding:20,paddingBottom:24},
+  msActs:{flexDirection:'row',justifyContent:'flex-end',gap:12,marginTop:24},
+  msBtn:{paddingHorizontal:20,paddingVertical:10,borderRadius:8,minWidth:100,alignItems:'center'},
+  msBtnPri:{backgroundColor:colors.primary},
+  msBtnSec:{backgroundColor:colors.surfaceMuted,borderWidth:1,borderColor:colors.border},
+  msBtnPriT:{fontSize:14,fontWeight:'600',color:colors.white},
+  msBtnSecT:{fontSize:14,fontWeight:'500',color:colors.textSecondary},
+  modalBtnDisabled:{opacity:0.42},
+  deleteBookmarkSummary:{flexDirection:'row',alignItems:'flex-start',gap:12,padding:14,borderRadius:10,borderWidth:1,borderColor:colors.error+'22',backgroundColor:colors.errorSoft,marginBottom:18},
+  deleteBookmarkIcon:{width:42,height:42,borderRadius:10,alignItems:'center',justifyContent:'center',backgroundColor:colors.surface,borderWidth:1,borderColor:colors.error+'22'},
+  deleteBookmarkText:{flex:1,minWidth:0},
+  deleteBookmarkTitle:{fontSize:15,fontWeight:'900',color:colors.text},
+  deleteBookmarkHint:{marginTop:5,fontSize:12,lineHeight:18,color:colors.textSecondary},
+  formInput:{minHeight:46,borderWidth:1,borderColor:colors.border,borderRadius:8,paddingHorizontal:12,paddingVertical:10,fontSize:14,color:colors.text,backgroundColor:colors.surfaceSoft,marginBottom:16},
+  formTextArea:{minHeight:96},
+  keyboardBar:{flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:12,paddingVertical:10,borderTopWidth:1,borderTopColor:colors.borderSoft,backgroundColor:colors.surface},
+  keyboardBarBtn:{minHeight:34,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:3,paddingHorizontal:10,borderRadius:8,backgroundColor:colors.surfaceMuted},
+  keyboardBarBtnDisabled:{opacity:0.42},
+  keyboardBarText:{fontSize:12,fontWeight:'800',color:colors.textSecondary},
+  keyboardBarTextDisabled:{color:colors.textDisabled},
+  keyboardBarDone:{marginLeft:'auto',minHeight:34,alignItems:'center',justifyContent:'center',paddingHorizontal:16,borderRadius:8,backgroundColor:colors.primary},
+  keyboardBarDoneText:{fontSize:12,fontWeight:'900',color:colors.white},
+  choiceGrid:{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:16},
+  iconPick:{width:42,height:38,borderRadius:8,borderWidth:1,borderColor:colors.borderSoft,alignItems:'center',justifyContent:'center',backgroundColor:colors.surfaceSoft},
+  colorGrid:{flexDirection:'row',flexWrap:'wrap',gap:10,marginBottom:16},
+  colorPick:{width:30,height:30,borderRadius:15,borderWidth:2,borderColor:colors.white},
+  colorPickActive:{borderColor:colors.text,transform:[{scale:1.08}]},
+  inlineActions:{flexDirection:'row',gap:8,marginBottom:16},
+  inlineBtn:{minHeight:36,flex:1,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,borderRadius:8,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surfaceSoft},
+  inlineBtnDisabled:{opacity:0.45},
+  inlineBtnT:{fontSize:12,fontWeight:'800',color:colors.text},
+  categoryOrderList:{gap:8,marginBottom:16},
+  categoryOrderRow:{minHeight:58,flexDirection:'row',alignItems:'center',gap:9,paddingHorizontal:10,paddingVertical:8,borderWidth:1,borderColor:colors.borderSoft,borderRadius:10,backgroundColor:colors.surfaceSoft},
+  categoryOrderRowMoved:{transform:[{scale:1.01}],borderColor:colors.primarySoft,backgroundColor:colors.primary+'10'},
+  categoryOrderIndex:{width:26,height:26,borderRadius:13,alignItems:'center',justifyContent:'center'},
+  categoryOrderIndexT:{fontSize:11,fontWeight:'900'},
+  categoryOrderIcon:{width:34,height:34,borderRadius:8,alignItems:'center',justifyContent:'center'},
+  categoryOrderBody:{flex:1,minWidth:0},
+  categoryOrderName:{fontSize:13,fontWeight:'900',color:colors.text},
+  categoryOrderMeta:{marginTop:2,fontSize:11,fontWeight:'600',color:colors.textSecondary},
+  categoryOrderBtns:{flexDirection:'row',gap:5},
+  categoryOrderBtn:{width:30,height:30,borderRadius:8,alignItems:'center',justifyContent:'center',backgroundColor:colors.surface,borderWidth:1,borderColor:colors.borderSoft},
+  categoryOrderBtnDisabled:{opacity:0.36},
+  categoryAddRow:{minHeight:42,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:6,borderRadius:10,borderWidth:1,borderStyle:'dashed',borderColor:colors.primarySoft,backgroundColor:colors.primary+'08'},
+  categoryAddRowT:{fontSize:13,fontWeight:'900',color:colors.primary},
+  dangerBox:{borderRadius:10,borderWidth:1,borderColor:colors.error+'33',backgroundColor:colors.errorSoft,padding:12,marginTop:4,marginBottom:4},
+  dangerTitle:{fontSize:14,fontWeight:'900',color:colors.error},
+  dangerHint:{marginTop:4,fontSize:12,lineHeight:17,color:colors.textSecondary},
+  targetChips:{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:10,marginBottom:12},
+  targetChip:{minHeight:32,borderRadius:16,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surface,paddingHorizontal:10,alignItems:'center',justifyContent:'center'},
+  targetChipT:{fontSize:12,fontWeight:'800',color:colors.textSecondary},
+  deleteWide:{minHeight:38,borderRadius:8,alignItems:'center',justifyContent:'center',backgroundColor:colors.error},
+  deleteWideT:{fontSize:13,fontWeight:'900',color:colors.white},
+  actionRow:{minHeight:52,flexDirection:'row',alignItems:'center',gap:10,borderTopWidth:1,borderTopColor:colors.borderSoft},
+  actionRowDanger:{borderTopColor:colors.error+'22'},
+  actionRowT:{fontSize:14,fontWeight:'800',color:colors.text},
+  moveRow:{minHeight:58,flexDirection:'row',alignItems:'center',gap:10,borderBottomWidth:1,borderBottomColor:colors.borderSoft},
+  moveIcon:{width:38,height:38,borderRadius:9,alignItems:'center',justifyContent:'center'},
+  moveBody:{flex:1,minWidth:0},
+  moveTitle:{fontSize:14,fontWeight:'800',color:colors.text},
+  moveMeta:{marginTop:2,fontSize:11,fontWeight:'600',color:colors.textSecondary},
+  moveContextText:{marginTop:3,fontSize:12,fontWeight:'600',color:colors.textSecondary},
+  confirmCard:{width:'86%',maxWidth:420,borderRadius:14,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,padding:20,alignItems:'center',...shadows.strong},
+  confirmIcon:{width:48,height:48,borderRadius:24,alignItems:'center',justifyContent:'center',backgroundColor:colors.errorSoft,marginBottom:12},
+  confirmTitle:{fontSize:18,fontWeight:'900',color:colors.text},
+  confirmText:{marginTop:8,fontSize:13,lineHeight:20,color:colors.textSecondary,textAlign:'center'},
+  confirmActions:{marginTop:18,flexDirection:'row',justifyContent:'center',gap:10},
+  confirmDeleteBtn:{backgroundColor:colors.error},
+  // Capability note
+  capNote:{flexDirection:'row',alignItems:'flex-start',gap:12,padding:14,marginBottom:20,borderRadius:8,backgroundColor:colors.primarySoft},
+  capNoteTxt:{flex:1},
+  capNoteTi:{fontSize:14,fontWeight:'800',color:colors.text},
+  capNoteTx:{marginTop:3,fontSize:12,lineHeight:18,color:colors.textSecondary},
+  // Option group
+  optGrp:{marginBottom:24},
+  optLbl:{fontSize:14,fontWeight:'600',color:colors.text,marginBottom:12},
+  // File upload
+  fuBtn:{borderWidth:2,borderColor:colors.border,borderStyle:'dashed',borderRadius:8,padding:32,alignItems:'center',gap:12,backgroundColor:colors.surfaceSoft},
+  fuBtnT:{fontSize:16,fontWeight:'500'},
+  fuBtnH:{fontSize:14,color:colors.textSecondary},
+  // Folder button
+  fdBtn:{minHeight:62,marginTop:10,paddingHorizontal:14,flexDirection:'row',alignItems:'center',gap:11,borderWidth:1,borderColor:colors.border,borderRadius:8,backgroundColor:colors.white},
+  fdBtnTxt:{flex:1},
+  fdBtnTi:{fontSize:14,fontWeight:'700',color:colors.text},
+  fdBtnCap:{marginTop:2,fontSize:12,color:colors.textSecondary},
+  // Selected files
+  sfPanel:{marginBottom:20,padding:14,borderWidth:1,borderColor:colors.border,borderRadius:8,backgroundColor:colors.surfaceSoft},
+  sfHead:{flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+  sfCnt:{fontSize:12,fontWeight:'800'},
+  sfRow:{minHeight:36,flexDirection:'row',alignItems:'center',gap:8,borderTopWidth:1,borderTopColor:colors.borderSoft},
+  sfName:{flex:1,fontSize:13,color:colors.text},
+  sfSize:{fontSize:11,color:colors.textSecondary},
+  sfMore:{marginTop:7,fontSize:12,fontWeight:'700',color:colors.textSecondary,textAlign:'center'},
+  // Error
+  errSec:{marginTop:12,padding:12,backgroundColor:colors.errorSoft,borderRadius:8},
+  errHead:{flexDirection:'row',alignItems:'center',gap:6,marginBottom:8},
+  errT:{fontSize:14,fontWeight:'600',color:colors.error},
+  errTx:{fontSize:13,color:colors.error,marginBottom:4},
+  // Status
+  stSec:{marginBottom:20,padding:16,backgroundColor:colors.surfaceSoft,borderRadius:8},
+  stHead:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:12},
+  stT:{fontSize:14,fontWeight:'600',color:colors.text},
+  // Progress
+  progC:{gap:8},
+  progB:{height:8,backgroundColor:colors.border,borderRadius:4,overflow:'hidden'},
+  progF:{height:'100%',borderRadius:4},
+  progT:{fontSize:12,color:colors.textSecondary,textAlign:'right'},
+  // Export format
+  expFmt:{flexDirection:'row',alignItems:'center',gap:10,minHeight:48,marginBottom:20,paddingBottom:16,borderBottomWidth:1,borderBottomColor:colors.border},
+  expFmtTxt:{flex:1},
+  expFmtEy:{fontSize:11,fontWeight:'700',color:colors.textSecondary},
+  expFmtTi:{marginTop:1,fontSize:16,fontWeight:'800',color:colors.text},
+  expFmtMeta:{fontSize:11,fontWeight:'700',color:colors.textSecondary},
+  // Export scope
+  expScopeRow:{gap:10},
+  expScopeOpt:{minHeight:64,paddingHorizontal:13,flexDirection:'row',alignItems:'center',gap:10,borderWidth:1,borderColor:colors.border,borderRadius:8,backgroundColor:colors.white},
+  expScopeTi:{fontSize:14,fontWeight:'700',color:colors.text},
+  expScopeCap:{marginTop:2,fontSize:12,color:colors.textSecondary},
+  // Knowledge point selection
+  kpSelList:{borderWidth:1,borderColor:colors.border,borderRadius:8},
+  kpSelI:{minHeight:48,paddingHorizontal:12,flexDirection:'row',alignItems:'center',gap:9,borderBottomWidth:1,borderBottomColor:colors.borderSoft},
+  kpSelT:{flex:1,fontSize:13,color:colors.textSecondary},
+  kpSelTSel:{color:colors.text,fontWeight:'700'},
+  kpSelMeta:{fontSize:11,color:colors.textSecondary},
+  // Export result
+  expRes:{flexDirection:'row',alignItems:'flex-start',gap:11,marginBottom:18,padding:14,borderWidth:1,borderColor:colors.success+'55',borderRadius:8,backgroundColor:colors.successSoft},
+  expResErr:{borderColor:colors.error+'55',backgroundColor:colors.errorSoft},
+  expResTxt:{flex:1},
+  expResTi:{fontSize:14,fontWeight:'800',color:colors.successText},
+  expResMsg:{marginTop:3,fontSize:12,lineHeight:18,color:colors.text},
+  expResMeta:{marginTop:6,fontSize:11,lineHeight:16,color:colors.textSecondary},
+  // Export option
+  expOpt:{flexDirection:'row',alignItems:'center',gap:8,paddingVertical:8},
+  expOptT:{fontSize:14,color:colors.textSecondary},
+  // Tag modal
+  tagMod:{backgroundColor:colors.surface,borderRadius:12,padding:20,width:'85%',maxWidth:400,borderWidth:1,borderColor:colors.border},
+  // Viz
+  vizBack:{marginTop:16,padding:14,borderRadius:8,backgroundColor:colors.primary,alignItems:'center'},
+  vizBackT:{fontSize:15,fontWeight:'600',color:colors.white},
 });
 
 export default SectionRoomPage;

@@ -1,6 +1,11 @@
 // utils/StorageManager.js
 // 本地存储管理器
 
+const STORAGE_DEBUG = typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_DEBUG_STORAGE === '1';
+const debugLog = (...args) => {
+  if (STORAGE_DEBUG) console.log(...args);
+};
+
 // 条件导入 AsyncStorage
 let AsyncStorage;
 try {
@@ -15,28 +20,28 @@ try {
       // 尝试导入AsyncStorage（不使用.default，因为在React Native中可能不是默认导出）
       const AsyncStorageModule = require('@react-native-async-storage/async-storage');
       AsyncStorage = AsyncStorageModule.default || AsyncStorageModule;
-      console.log('AsyncStorage 导入成功');
+      debugLog('AsyncStorage 导入成功');
     } catch (e) {
-      console.log('AsyncStorage 导入失败，使用 localStorage:', e.message);
+      debugLog('AsyncStorage 导入失败，使用 localStorage:', e.message);
       AsyncStorage = null;
     }
   } else if (isWeb) {
     // 在Web环境下使用localStorage
-    console.log('Web环境，使用 localStorage');
+    debugLog('Web环境，使用 localStorage');
     AsyncStorage = null;
   } else {
     // 在其他环境下尝试导入AsyncStorage
     try {
       const AsyncStorageModule = require('@react-native-async-storage/async-storage');
       AsyncStorage = AsyncStorageModule.default || AsyncStorageModule;
-      console.log('AsyncStorage 导入成功');
+      debugLog('AsyncStorage 导入成功');
     } catch (e) {
-      console.log('AsyncStorage 导入失败，使用 localStorage:', e.message);
+      debugLog('AsyncStorage 导入失败，使用 localStorage:', e.message);
       AsyncStorage = null;
     }
   }
 } catch (error) {
-  console.log('AsyncStorage 导入失败，使用 localStorage:', error.message);
+  debugLog('AsyncStorage 导入失败，使用 localStorage:', error.message);
   AsyncStorage = null;
 }
 
@@ -64,24 +69,24 @@ class StorageManager {
   // 获取所有知识点
   static async getAllKnowledgePoints() {
     try {
-      console.log('获取所有知识点，存储键:', this.KNOWLEDGE_POINTS_KEY);
+      debugLog('获取所有知识点，存储键:', this.KNOWLEDGE_POINTS_KEY);
       
       if (this.isReactNative()) {
-        console.log('使用AsyncStorage获取知识点数据');
+        debugLog('使用AsyncStorage获取知识点数据');
         try {
           const stored = await AsyncStorage.getItem(this.KNOWLEDGE_POINTS_KEY);
-          console.log('AsyncStorage获取成功，数据:', stored);
+          debugLog('AsyncStorage获取成功，数据:', stored);
           return stored ? JSON.parse(stored) : [];
         } catch (asyncStorageError) {
-          console.log('AsyncStorage操作失败，切换到内存存储');
+          debugLog('AsyncStorage操作失败，切换到内存存储');
           // AsyncStorage操作失败，使用内存存储
           return memoryStorage[this.KNOWLEDGE_POINTS_KEY] ? JSON.parse(memoryStorage[this.KNOWLEDGE_POINTS_KEY]) : [];
         }
       } else if (typeof window !== 'undefined' && window.localStorage) {
-        console.log('使用localStorage获取知识点数据');
+        debugLog('使用localStorage获取知识点数据');
         try {
           const stored = window.localStorage.getItem(this.KNOWLEDGE_POINTS_KEY);
-          console.log('localStorage获取成功，数据:', stored);
+          debugLog('localStorage获取成功，数据:', stored);
           return stored ? JSON.parse(stored) : [];
         } catch (localStorageError) {
           console.error('localStorage操作失败，切换到内存存储:', localStorageError);
@@ -90,7 +95,7 @@ class StorageManager {
         }
       } else {
         // 使用内存存储作为回退方案
-        console.log('使用内存存储获取知识点数据');
+        debugLog('使用内存存储获取知识点数据');
         return memoryStorage[this.KNOWLEDGE_POINTS_KEY] ? JSON.parse(memoryStorage[this.KNOWLEDGE_POINTS_KEY]) : [];
       }
     } catch (error) {
@@ -103,23 +108,23 @@ class StorageManager {
   // 保存所有知识点
   static async saveAllKnowledgePoints(knowledgePoints) {
     try {
-      console.log('保存所有知识点，存储键:', this.KNOWLEDGE_POINTS_KEY, '知识点数量:', knowledgePoints.length);
+      debugLog('保存所有知识点，存储键:', this.KNOWLEDGE_POINTS_KEY, '知识点数量:', knowledgePoints.length);
       
       if (this.isReactNative()) {
-        console.log('使用AsyncStorage保存知识点数据');
+        debugLog('使用AsyncStorage保存知识点数据');
         try {
           await AsyncStorage.setItem(this.KNOWLEDGE_POINTS_KEY, JSON.stringify(knowledgePoints));
-          console.log('AsyncStorage保存成功');
+          debugLog('AsyncStorage保存成功');
         } catch (asyncStorageError) {
-          console.log('AsyncStorage操作失败，切换到内存存储');
+          debugLog('AsyncStorage操作失败，切换到内存存储');
           // AsyncStorage操作失败，使用内存存储
           memoryStorage[this.KNOWLEDGE_POINTS_KEY] = JSON.stringify(knowledgePoints);
         }
       } else if (typeof window !== 'undefined' && window.localStorage) {
-        console.log('使用localStorage保存知识点数据');
+        debugLog('使用localStorage保存知识点数据');
         try {
           window.localStorage.setItem(this.KNOWLEDGE_POINTS_KEY, JSON.stringify(knowledgePoints));
-          console.log('localStorage保存成功');
+          debugLog('localStorage保存成功');
         } catch (localStorageError) {
           console.error('localStorage操作失败，切换到内存存储:', localStorageError);
           // localStorage操作失败，使用内存存储
@@ -127,7 +132,7 @@ class StorageManager {
         }
       } else {
         // 使用内存存储作为回退方案
-        console.log('使用内存存储保存知识点数据');
+        debugLog('使用内存存储保存知识点数据');
         memoryStorage[this.KNOWLEDGE_POINTS_KEY] = JSON.stringify(knowledgePoints);
       }
       return true;
@@ -175,24 +180,24 @@ class StorageManager {
   static async getFilesForKnowledgePoint(knowledgePointId) {
     try {
       const storageKey = `${this.FILES_KEY}_${knowledgePointId}`;
-      console.log(`获取知识点${knowledgePointId}的文件，存储键: ${storageKey}`);
+      debugLog(`获取知识点${knowledgePointId}的文件，存储键: ${storageKey}`);
       
       if (this.isReactNative()) {
-        console.log('使用AsyncStorage获取文件数据');
+        debugLog('使用AsyncStorage获取文件数据');
         try {
           const stored = await AsyncStorage.getItem(storageKey);
-          console.log('AsyncStorage获取成功，数据:', stored);
+          debugLog('AsyncStorage获取成功，数据:', stored);
           return stored ? JSON.parse(stored) : [];
         } catch (asyncStorageError) {
-          console.log('AsyncStorage操作失败，切换到内存存储');
+          debugLog('AsyncStorage操作失败，切换到内存存储');
           // AsyncStorage操作失败，使用内存存储
           return memoryStorage[storageKey] ? JSON.parse(memoryStorage[storageKey]) : [];
         }
       } else if (typeof window !== 'undefined' && window.localStorage) {
-        console.log('使用localStorage获取文件数据');
+        debugLog('使用localStorage获取文件数据');
         try {
           const stored = window.localStorage.getItem(storageKey);
-          console.log('localStorage获取成功，数据:', stored);
+          debugLog('localStorage获取成功，数据:', stored);
           return stored ? JSON.parse(stored) : [];
         } catch (localStorageError) {
           console.error('localStorage操作失败，切换到内存存储:', localStorageError);
@@ -201,7 +206,7 @@ class StorageManager {
         }
       } else {
         // 使用内存存储作为回退方案
-        console.log('使用内存存储获取文件数据');
+        debugLog('使用内存存储获取文件数据');
         return memoryStorage[storageKey] ? JSON.parse(memoryStorage[storageKey]) : [];
       }
     } catch (error) {
@@ -216,23 +221,23 @@ class StorageManager {
   static async saveFilesForKnowledgePoint(knowledgePointId, files) {
     try {
       const storageKey = `${this.FILES_KEY}_${knowledgePointId}`;
-      console.log(`保存知识点${knowledgePointId}的文件，存储键: ${storageKey}，文件数量: ${files.length}`);
+      debugLog(`保存知识点${knowledgePointId}的文件，存储键: ${storageKey}，文件数量: ${files.length}`);
       
       if (this.isReactNative()) {
-        console.log('使用AsyncStorage保存文件数据');
+        debugLog('使用AsyncStorage保存文件数据');
         try {
           await AsyncStorage.setItem(storageKey, JSON.stringify(files));
-          console.log('AsyncStorage保存成功');
+          debugLog('AsyncStorage保存成功');
         } catch (asyncStorageError) {
-          console.log('AsyncStorage操作失败，切换到内存存储');
+          debugLog('AsyncStorage操作失败，切换到内存存储');
           // AsyncStorage操作失败，使用内存存储
           memoryStorage[storageKey] = JSON.stringify(files);
         }
       } else if (typeof window !== 'undefined' && window.localStorage) {
-        console.log('使用localStorage保存文件数据');
+        debugLog('使用localStorage保存文件数据');
         try {
           window.localStorage.setItem(storageKey, JSON.stringify(files));
-          console.log('localStorage保存成功');
+          debugLog('localStorage保存成功');
         } catch (localStorageError) {
           console.error('localStorage操作失败，切换到内存存储:', localStorageError);
           // localStorage操作失败，使用内存存储
@@ -240,7 +245,7 @@ class StorageManager {
         }
       } else {
         // 使用内存存储作为回退方案
-        console.log('使用内存存储保存文件数据');
+        debugLog('使用内存存储保存文件数据');
         memoryStorage[storageKey] = JSON.stringify(files);
       }
       return true;
@@ -266,13 +271,13 @@ class StorageManager {
 
   // 删除特定知识点的文件
   static async deleteFileFromKnowledgePoint(knowledgePointId, fileId) {
-    console.log('删除文件操作:', { knowledgePointId, fileId });
+    debugLog('删除文件操作:', { knowledgePointId, fileId });
     const existingFiles = await this.getFilesForKnowledgePoint(knowledgePointId);
-    console.log('删除前的文件数量:', existingFiles.length);
+    debugLog('删除前的文件数量:', existingFiles.length);
     const filteredFiles = existingFiles.filter(file => file.id != fileId);
-    console.log('删除后的文件数量:', filteredFiles.length);
+    debugLog('删除后的文件数量:', filteredFiles.length);
     const result = await this.saveFilesForKnowledgePoint(knowledgePointId, filteredFiles);
-    console.log('删除操作结果:', result);
+    debugLog('删除操作结果:', result);
     return result;
   }
 }

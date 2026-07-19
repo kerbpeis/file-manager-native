@@ -1,92 +1,140 @@
-import React, { useCallback, memo } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, Animated } from 'react-native';
+import React, { memo, useRef, useEffect } from 'react';
+import { Platform, StyleSheet, Text, TouchableOpacity, View, Vibration, Animated } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { colors, borderRadius, shadows, spacing, typography } from '../constants/theme';
 
-// 定义底部导航标签数据 (移到组件外部避免重复创建)
+// 触觉反馈函数
+const triggerHapticFeedback = () => {
+  if (Platform.OS === 'android') {
+    Vibration.vibrate(10);
+  }
+};
+
 const tabs = [
-  { id: 'community', name: '社区', icon: 'home-outline' },
-  { id: 'agent', name: '智能体', icon: 'robot-love-outline' },
-  { id: 'private', name: '我的', icon: 'account-outline' },
+  {
+    id: 'community',
+    name: '搭子',
+    icon: 'handshake-outline',
+    activeIcon: 'handshake',
+  },
+  {
+    id: 'library',
+    name: '资料库',
+    icon: 'folder-multiple-outline',
+    activeIcon: 'folder-multiple',
+  },
+  {
+    id: 'agent',
+    name: '智能体',
+    icon: 'robot-outline',
+    activeIcon: 'robot',
+  },
+  {
+    id: 'private',
+    name: '我的',
+    icon: 'account-circle-outline',
+    activeIcon: 'account-circle',
+    hasNotification: true,
+  },
 ];
 
-const BottomNav = ({ selectedTab, onTabChange }) => {
+const TabItem = ({ tab, active, onPress }) => {
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (active) {
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(pulseAnim, {
+            toValue: 1.15,
+            duration: 600,
+            useNativeDriver: true,
+          }),
+          Animated.timing(pulseAnim, {
+            toValue: 1,
+            duration: 600,
+            useNativeDriver: true,
+          }),
+        ])
+      ).start();
+    } else {
+      pulseAnim.setValue(1);
+    }
+  }, [active]);
+
+  const handlePressIn = () => {
+    Animated.spring(scaleAnim, {
+      toValue: 0.92,
+      useNativeDriver: true,
+      speed: 50,
+      bounciness: 4,
+    }).start();
+  };
+
+  const handlePressOut = () => {
+    Animated.spring(scaleAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      speed: 50,
+      bounciness: 4,
+    }).start();
+  };
 
   return (
-    <View style={styles.bottomNav}>
-      {/* 左侧：社区 */}
-      <TouchableOpacity 
+    <TouchableOpacity
+      style={[styles.navItem, active && styles.navItemActive]}
+      onPress={() => onPress(tab.id)}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      activeOpacity={1}
+      accessibilityLabel={tab.name}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
+    >
+      <Animated.View
         style={[
-          styles.navItem, 
-          styles.navItemLeft,
-          selectedTab === 'community' && styles.navItemActive
-        ]} 
-        onPress={useCallback(() => onTabChange('community'), [onTabChange])}
-        activeOpacity={0.7}
+          styles.iconContainer,
+          active && styles.iconContainerActive,
+          { transform: [{ scale: Animated.multiply(pulseAnim, scaleAnim) }] },
+        ]}
       >
-        <View style={[
-          styles.navItemIconContainer,
-          selectedTab === 'community' && styles.navItemIconContainerActive
-        ]}>
-          <MaterialCommunityIcons 
-            name="home-outline" 
-            size={28} 
-            color={selectedTab === 'community' ? '#3B82F6' : '#6B7280'} 
-          />
-        </View>
-        <Text style={[
-          styles.navItemLabel, 
-          selectedTab === 'community' && styles.navItemLabelActive
-        ]}>
-          社区
-        </Text>
-      </TouchableOpacity>
-      
-      {/* 中间：智能体（突出显示） */}
-      <TouchableOpacity 
-        style={styles.agentButtonContainer}
-        onPress={useCallback(() => onTabChange('agent'), [onTabChange])}
-        activeOpacity={0.8}
-      >
-        <View style={styles.agentButtonShadow} />
-        <View style={[
-          styles.agentButton,
-          selectedTab === 'agent' && styles.agentButtonActive
-        ]}>
-          <MaterialCommunityIcons 
-            name="robot-love-outline" 
-            size={36} 
-            color="#FFFFFF" 
-          />
-        </View>
-      </TouchableOpacity>
-      
-      {/* 右侧：我的 */}
-      <TouchableOpacity 
-        style={[
-          styles.navItem, 
-          styles.navItemRight,
-          selectedTab === 'private' && styles.navItemActive
-        ]} 
-        onPress={useCallback(() => onTabChange('private'), [onTabChange])}
-        activeOpacity={0.7}
-      >
-        <View style={[
-          styles.navItemIconContainer,
-          selectedTab === 'private' && styles.navItemIconContainerActive
-        ]}>
-          <MaterialCommunityIcons 
-            name="account-outline" 
-            size={28} 
-            color={selectedTab === 'private' ? '#3B82F6' : '#6B7280'} 
-          />
-        </View>
-        <Text style={[
-          styles.navItemLabel, 
-          selectedTab === 'private' && styles.navItemLabelActive
-        ]}>
-          我的
-        </Text>
-      </TouchableOpacity>
+        <MaterialCommunityIcons
+          name={active ? tab.activeIcon : tab.icon}
+          size={24}
+          color={active ? colors.primary : colors.textSecondary}
+        />
+        {tab.hasNotification && (
+          <View style={[styles.notificationDot, active && styles.notificationDotActive]} />
+        )}
+      </Animated.View>
+      <Text style={[styles.navLabel, active && styles.navLabelActive]} numberOfLines={1}>
+        {tab.name}
+      </Text>
+      {active && <View style={styles.indicatorLine} />}
+    </TouchableOpacity>
+  );
+};
+
+const BottomNav = ({ selectedTab, onTabChange }) => {
+  const insets = useSafeAreaInsets();
+
+  const handleTabPress = (tabId) => {
+    triggerHapticFeedback();
+    onTabChange(tabId);
+  };
+
+  return (
+    <View style={[styles.bottomNav, { paddingBottom: Math.max(insets.bottom, Platform.OS === 'web' ? 10 : 7) }]}>
+      {tabs.map((tab) => (
+        <TabItem
+          key={tab.id}
+          tab={tab}
+          active={selectedTab === tab.id}
+          onPress={handleTabPress}
+        />
+      ))}
     </View>
   );
 };
@@ -94,100 +142,70 @@ const BottomNav = ({ selectedTab, onTabChange }) => {
 const styles = StyleSheet.create({
   bottomNav: {
     flexDirection: 'row',
-    justifyContent: 'space-around',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    justifyContent: 'space-around',
+    backgroundColor: colors.surface,
     borderTopWidth: 1,
-    borderTopColor: '#E5E7EB',
-    paddingVertical: 12,
-    paddingBottom: 24,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 12,
-    elevation: 10,
+    borderTopColor: colors.border,
+    paddingTop: spacing.sm,
+    paddingBottom: Platform.OS === 'web' ? spacing.sm : spacing.sm,
+    paddingHorizontal: spacing.sm,
+    ...shadows.light,
   },
   navItem: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    flex: 1,
-    borderRadius: 16,
-    marginHorizontal: 8,
-  },
-  navItemLeft: {
-    paddingLeft: 16,
-  },
-  navItemRight: {
-    paddingRight: 16,
+    paddingVertical: spacing.sm,
+    position: 'relative',
+    outlineStyle: 'none',
   },
   navItemActive: {
-    backgroundColor: '#F3F4F6',
-    transform: [{ scale: 1.05 }],
+    // 激活状态由 indicatorLine 和颜色变化表示
   },
-  navItemIconContainer: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: '#F9FAFB',
-    justifyContent: 'center',
+  iconContainer: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     alignItems: 'center',
-    marginBottom: 4,
+    justifyContent: 'center',
+    backgroundColor: 'transparent',
+    outlineStyle: 'none',
   },
-  navItemIconContainerActive: {
-    backgroundColor: '#EFF6FF',
+  iconContainerActive: {
+    backgroundColor: colors.primarySoft,
   },
-  navItemLabel: {
-    fontSize: 13,
-    color: '#6B7280',
-    fontWeight: '500',
+  navLabel: {
+    fontSize: 10,
+    color: colors.textSecondary,
+    marginTop: 4,
+    fontWeight: typography.fontWeight.medium,
   },
-  navItemLabelActive: {
-    color: '#3B82F6',
-    fontWeight: '700',
+  navLabelActive: {
+    color: colors.primary,
+    fontWeight: typography.fontWeight.semibold,
   },
-  agentButtonContainer: {
+  indicatorLine: {
     position: 'absolute',
-    top: -28,
-    left: '50%',
-    marginLeft: -48,
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 10,
+    bottom: 0,
+    width: 24,
+    height: 3,
+    backgroundColor: colors.primary,
+    borderRadius: 1.5,
   },
-  agentButtonShadow: {
+  notificationDot: {
     position: 'absolute',
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: '#3B82F6',
-    opacity: 0.3,
-    transform: [{ scale: 1.2 }],
-    shadowColor: '#3B82F6',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.5,
-    shadowRadius: 16,
-    elevation: 20,
+    top: 8,
+    right: 8,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.error,
+    borderWidth: 1.5,
+    borderColor: colors.surface,
   },
-  agentButton: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: '#3B82F6',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 4,
-    borderColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 16,
-    elevation: 30,
-  },
-  agentButtonActive: {
-    backgroundColor: '#4F46E5',
-    transform: [{ scale: 1.05 }],
+  notificationDotActive: {
+    right: 8,
   },
 });
 

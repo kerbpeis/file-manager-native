@@ -26,7 +26,15 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-font"
+      "expo-font",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "允许“规程智能体”使用麦克风进行语音提问和现场记录。",
+          "recordAudioAndroid": true,
+          "enableBackgroundRecording": true
+        }
+      ]
     ]
   }
 }

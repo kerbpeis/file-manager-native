@@ -1,5 +1,6 @@
 import React, { memo } from 'react';
 import { StyleSheet, View, Text, TouchableOpacity, ScrollView } from 'react-native';
+import { colors, typography, borderRadius, spacing } from '../constants/theme';
 
 const DepartmentFilter = ({ selectedDepartment, onDepartmentChange }) => {
   // 从专业分类中获取6个专业，加上"全部专业"选项
@@ -41,42 +42,42 @@ const DepartmentFilter = ({ selectedDepartment, onDepartmentChange }) => {
 
 const styles = StyleSheet.create({
   container: {
-    marginBottom: 16,
+    marginBottom: spacing.medium,
   },
   title: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#1F2937',
-    marginBottom: 12,
-    paddingHorizontal: 16,
+    fontSize: typography.fontSize.subtitle,
+    fontWeight: typography.fontWeight.semibold,
+    color: colors.text,
+    marginBottom: spacing.small,
+    paddingHorizontal: spacing.medium,
   },
   filterScroll: {
-    paddingHorizontal: 12,
+    paddingHorizontal: spacing.small,
   },
   filterContainer: {
     flexDirection: 'row',
-    paddingVertical: 4,
+    paddingVertical: spacing.xtiny,
   },
   filterButton: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: '#F3F4F6',
-    marginHorizontal: 4,
+    paddingHorizontal: spacing.medium,
+    paddingVertical: spacing.tiny,
+    borderRadius: borderRadius.chip,
+    backgroundColor: colors.inputBackground,
+    marginHorizontal: spacing.xtiny,
     borderWidth: 1,
-    borderColor: '#E5E7EB',
+    borderColor: colors.border,
   },
   filterButtonActive: {
-    backgroundColor: '#1E40AF',
-    borderColor: '#1E40AF',
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
   },
   filterButtonText: {
-    fontSize: 14,
-    color: '#6B7280',
-    fontWeight: '500',
+    fontSize: typography.fontSize.small,
+    color: colors.subtext,
+    fontWeight: typography.fontWeight.medium,
   },
   filterButtonTextActive: {
-    color: '#FFFFFF',
+    color: colors.white,
   },
 });
 
