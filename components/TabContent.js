@@ -2638,6 +2638,11 @@ const TabContent = ({
                     <View style={styles.agentExecutionCopy}>
                       <Text style={styles.agentExecutionTitle}>{step.title}</Text>
                       <Text style={styles.agentExecutionDetail}>{step.detail}</Text>
+                      {step.quote?.text ? (
+                        <Text style={styles.agentSourcePassage} numberOfLines={3}>
+                          原文（{step.quote.documentTitle}{step.quote.version ? ` ${step.quote.version}` : ''}）：{step.quote.text}
+                        </Text>
+                      ) : null}
                     </View>
                   </View>
                 ))}
