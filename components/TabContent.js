@@ -701,6 +701,7 @@ const TabContent = ({
       followupOf: answer?.followupOf || null,
       contextUsed: answer?.contextUsed || null,
       generatedAt: answer?.generatedAt || new Date().toISOString(),
+      generator: answer?.generator === 'llm' ? 'llm' : 'template',
     };
   };
 
@@ -2626,6 +2627,13 @@ const TabContent = ({
                 <Text style={styles.agentConclusionBody}>{currentAnswer.summary}</Text>
               </View>
             </View>
+
+            {currentAnswer.generator === 'llm' ? (
+              <View style={styles.agentAiGeneratedRow}>
+                <MaterialCommunityIcons name="robot-outline" size={15} color={colors.textSecondary} />
+                <Text style={styles.agentAiGeneratedText}>本回答由 AI 生成，仅供参检，执行前请以现行有效文件与审批流程为准</Text>
+              </View>
+            ) : null}
 
             {agentAnswerError ? (
               <View style={styles.agentRiskRow}>
@@ -6434,6 +6442,24 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     backgroundColor: colors.secondary,
     marginRight: 12,
+  },
+  agentAiGeneratedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: 999,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+  },
+  agentAiGeneratedText: {
+    marginLeft: 5,
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.textSecondary,
   },
   agentConclusionCopy: {
     flex: 1,
