@@ -682,6 +682,18 @@ const TabContent = ({
       intent: answer?.intent || 'qa',
       intentLabel: answer?.intentLabel || '问答',
       checklist: Array.isArray(answer?.checklist) ? answer.checklist : [],
+      clauses: Array.isArray(answer?.clauses)
+        ? answer.clauses
+          .filter((clause) => clause && clause.text)
+          .slice(0, 6)
+          .map((clause, clauseIndex) => ({
+            id: clause.id || `${clause.fileId || 'clause'}-${clause.clauseNo || clauseIndex}`,
+            clauseNo: clause.clauseNo || '',
+            documentTitle: clause.documentTitle || '未命名资料',
+            version: clause.version || '',
+            text: String(clause.text).trim(),
+          }))
+        : [],
       riskLevel: answer?.riskLevel || 'normal',
       highRiskScenarios: Array.isArray(answer?.highRiskScenarios) ? answer.highRiskScenarios : [],
       disclaimer: answer?.disclaimer || null,
@@ -2532,6 +2544,7 @@ const TabContent = ({
     const answerDisclaimer = currentAnswer.disclaimer || null;
     const answerHighRiskScenarios = Array.isArray(currentAnswer.highRiskScenarios) ? currentAnswer.highRiskScenarios : [];
     const answerChecklist = Array.isArray(currentAnswer.checklist) ? currentAnswer.checklist : [];
+    const answerClauses = Array.isArray(currentAnswer.clauses) ? currentAnswer.clauses : [];
     const answerIntentLabel = currentAnswer.intentLabel || '';
 
     if (['requesting', 'recording', 'paused', 'processing'].includes(agentRecordingPhase)) {
@@ -2658,6 +2671,33 @@ const TabContent = ({
                 ))}
               </View>
             </View>
+
+            {answerClauses.length ? (
+              <View style={styles.agentAnswerSection}>
+                <View style={styles.agentAnswerSectionHeader}>
+                  <View style={styles.agentAnswerLabelCompact}>
+                    <View style={styles.agentAnswerLabelIcon}>
+                      <MaterialCommunityIcons name="format-quote-close-outline" size={18} color={colors.secondary} />
+                    </View>
+                    <Text style={styles.agentAnswerLabelText}>条款原文</Text>
+                  </View>
+                  <Text style={styles.agentAnswerSectionCount}>{answerClauses.length} 条</Text>
+                </View>
+                <View style={styles.agentSourcePanel}>
+                  {answerClauses.map((clause, clauseIndex) => (
+                    <View
+                      key={clause.id}
+                      style={clauseIndex !== answerClauses.length - 1 ? styles.agentSourceRowDivider : null}
+                    >
+                      <Text style={styles.agentChecklistGroupTitle}>
+                        {clause.clauseNo} · {clause.documentTitle}{clause.version ? ` · ${clause.version}` : ''}
+                      </Text>
+                      <Text style={styles.agentSourcePassage}>{clause.text}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
 
             {answerChecklist.length ? (
               <View style={styles.agentAnswerSection}>
