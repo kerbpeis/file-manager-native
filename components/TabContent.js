@@ -697,6 +697,7 @@ const TabContent = ({
       riskLevel: answer?.riskLevel || 'normal',
       highRiskScenarios: Array.isArray(answer?.highRiskScenarios) ? answer.highRiskScenarios : [],
       disclaimer: answer?.disclaimer || null,
+      notice: answer?.notice || null,
       queryTerms: Array.isArray(answer?.queryTerms) ? answer.queryTerms : [],
       followupOf: answer?.followupOf || null,
       contextUsed: answer?.contextUsed || null,
@@ -2641,6 +2642,15 @@ const TabContent = ({
                   <MaterialCommunityIcons name="cloud-alert-outline" size={18} color={colors.warningText} />
                 </View>
                 <Text style={styles.agentRiskText}>{agentAnswerError}</Text>
+              </View>
+            ) : null}
+
+            {currentAnswer.notice ? (
+              <View style={styles.agentRiskRow}>
+                <View style={styles.agentRiskIcon}>
+                  <MaterialCommunityIcons name="information-outline" size={18} color={colors.warningText} />
+                </View>
+                <Text style={styles.agentRiskText}>{currentAnswer.notice}</Text>
               </View>
             ) : null}
 
