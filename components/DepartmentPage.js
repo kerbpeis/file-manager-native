@@ -584,9 +584,9 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
                         />
                       </Svg>
                       {departmentManageable ? (
-                        <View style={styles.departmentManageBadge}>
+                        <View style={[styles.departmentManageBadge, !isWide && styles.departmentManageBadgeMobile]}>
                           <MaterialCommunityIcons name="shield-edit-outline" size={13} color={colors.primaryDark} />
-                          <Text style={styles.departmentManageBadgeText}>可管理</Text>
+                          <Text numberOfLines={1} style={styles.departmentManageBadgeText}>可管理</Text>
                         </View>
                       ) : null}
                       <View style={styles.folderFooter}>
@@ -1081,28 +1081,44 @@ const styles = StyleSheet.create({
   },
   departmentManageBadge: {
     position: 'absolute',
-    top: 8,
-    left: '45%',
+    top: 10,
+    left: '42%',
     zIndex: 12,
-    width: 94,
-    minHeight: 22,
+    width: 80,
+    minHeight: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingLeft: 8,
-    paddingRight: 8,
+    paddingLeft: 7,
+    paddingRight: 7,
     borderTopLeftRadius: 10,
-    borderTopRightRadius: 14,
-    borderBottomLeftRadius: 12,
+    borderTopRightRadius: 12,
+    borderBottomLeftRadius: 11,
     borderBottomRightRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.88)',
+    backgroundColor: 'rgba(255,255,255,0.9)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.74)',
     shadowColor: 'rgba(15,23,42,0.24)',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.1,
-    shadowRadius: 6,
-    transform: [{ translateX: -47 }],
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 5,
+    transform: [{ translateX: 0 }],
+  },
+  departmentManageBadgeMobile: {
+    top: 4,
+    left: '42%',
+    width: 64,
+    minHeight: 18,
+    paddingLeft: 5,
+    paddingRight: 5,
+    borderTopLeftRadius: 9,
+    borderTopRightRadius: 11,
+    borderBottomLeftRadius: 10,
+    borderBottomRightRadius: 7,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    transform: [{ translateX: 0 }],
   },
   departmentManageBadgeText: {
     marginLeft: 4,
