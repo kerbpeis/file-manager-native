@@ -302,7 +302,7 @@ export default function App() {
         selectedProfession: { name: userDepartment, subcategories: [userSection].filter(Boolean) },
         selectedDepartment: userSection,
         selectedKnowledgePoint: null,
-        sectionRoomIntent: null,
+        sectionRoomIntent: { type: 'import-files', id: `import-files-${Date.now()}` },
         launchIntent: null,
       }));
       return;
@@ -765,6 +765,7 @@ export default function App() {
     email: userEmail,
     department: userDepartment,
     section: userSection,
+    isAdmin: Boolean(currentUser?.isAdmin),
     permissionNames: userPermissionNames,
   };
 

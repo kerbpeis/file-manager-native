@@ -42,9 +42,7 @@ import {
 import { createAgentRecordingResult, formatRecordingDuration } from '../services/AgentRecordingService';
 import {
   createLibraryDocument,
-  getLibraryEffectState,
   getLibraryFileType,
-  getLibraryReviewState,
   loadLibraryAccess,
   loadLibraryDocumentPage,
   loadLibraryDocumentDetail,
@@ -108,13 +106,6 @@ const libraryCategoryOptions = [
   { value: 'procedure', label: '操作流程' },
 ];
 
-const libraryStatusOptions = [
-  { value: 'all', label: '全部状态' },
-  { value: 'effective', label: '已生效' },
-  { value: 'pending', label: '待发布' },
-  { value: 'inactive', label: '已失效' },
-];
-
 const libraryFileTypeOptions = [
   { value: 'all', label: '全部文件' },
   { value: 'pdf', label: 'PDF' },
@@ -127,36 +118,28 @@ const libraryFileTypeOptions = [
   { value: 'other', label: '其他' },
 ];
 
-const libraryUpdatedOptions = [
-  { value: 'all', label: '全部更新' },
-  { value: '30d', label: '近 30 天' },
-  { value: '90d', label: '近 90 天' },
-  { value: 'year', label: '近 1 年' },
-];
-
-const libraryReviewOptions = [
-  { value: 'all', label: '全部复审' },
-  { value: 'due', label: '待复审' },
-  { value: 'overdue', label: '复审逾期' },
-  { value: 'current', label: '复审正常' },
-  { value: 'none', label: '未设复审' },
-];
-
 const librarySortOptions = [
   { value: 'title', label: '按名称' },
-  { value: 'updated_desc', label: '最近更新' },
-  { value: 'review_asc', label: '复审优先' },
   { value: 'category', label: '按资料类型' },
   { value: 'version_desc', label: '按版本' },
 ];
 
 const librarySortParams = {
   title: { sort: 'title', sortBy: 'title', sortOrder: 'asc' },
-  updated_desc: { sort: 'updatedAt', sortBy: 'updatedAt', sortOrder: 'desc' },
-  review_asc: { sort: 'reviewDate', sortBy: 'reviewDate', sortOrder: 'asc' },
   category: { sort: 'category', sortBy: 'category', sortOrder: 'asc' },
   version_desc: { sort: 'version', sortBy: 'version', sortOrder: 'desc' },
 };
+
+const visibleLibraryFilterKeys = ['access', 'category', 'profession', 'section', 'fileType'];
+
+const normalizeLibraryFilters = (filters = initialLibraryFilters) => ({
+  ...initialLibraryFilters,
+  ...filters,
+  status: 'all',
+  updated: 'all',
+  review: 'all',
+  sort: librarySortParams[filters?.sort] ? filters.sort : initialLibraryFilters.sort,
+});
 
 const libraryCreateCategories = ['国家规程', '企业标准', '措施模板', '验收清单', '操作流程'];
 const LIBRARY_PAGE_SIZE = 20;
@@ -206,34 +189,20 @@ const buildLibrarySelectOptions = (allLabel, values = []) => [
 ];
 
 const getLibraryFilterRequestParams = (filters = initialLibraryFilters) => {
-  const sortParams = librarySortParams[filters.sort] || librarySortParams.title;
+  const activeFilters = normalizeLibraryFilters(filters);
+  const sortParams = librarySortParams[activeFilters.sort] || librarySortParams.title;
   return {
-    access: filters.access,
-    category: filters.category,
-    status: filters.status,
-    profession: filters.profession,
-    section: filters.section,
-    fileType: filters.fileType,
-    updated: filters.updated,
-    review: filters.review,
-    sort: filters.sort,
+    access: activeFilters.access,
+    category: activeFilters.category,
+    status: 'all',
+    profession: activeFilters.profession,
+    section: activeFilters.section,
+    fileType: activeFilters.fileType,
+    updated: 'all',
+    review: 'all',
+    sort: activeFilters.sort,
     sortBy: sortParams.sortBy,
     sortOrder: sortParams.sortOrder,
-  };
-};
-
-const libraryTonePalette = {
-  success: { background: colors.successSoft, color: colors.successText, icon: 'check-circle-outline' },
-  warning: { background: colors.warningSoft, color: colors.warningText, icon: 'calendar-clock-outline' },
-  error: { background: colors.errorSoft, color: colors.errorText, icon: 'calendar-alert-outline' },
-  neutral: { background: colors.surfaceMuted, color: colors.textSecondary, icon: 'calendar-blank-outline' },
-};
-
-const getLibraryReviewVisual = (document) => {
-  const state = getLibraryReviewState(document);
-  return {
-    ...state,
-    ...(libraryTonePalette[state.tone] || libraryTonePalette.neutral),
   };
 };
 
@@ -514,7 +483,7 @@ const TabContent = ({
 
       return result;
     } catch (error) {
-      setLibraryListError(error?.message || '资料清单读取失败');
+      setLibraryListError(error?.message || '资料结果读取失败');
       return null;
     } finally {
       setLibraryListLoading(false);
@@ -876,12 +845,9 @@ const TabContent = ({
     searchText,
     libraryFilters.access,
     libraryFilters.category,
-    libraryFilters.status,
     libraryFilters.profession,
     libraryFilters.section,
     libraryFilters.fileType,
-    libraryFilters.updated,
-    libraryFilters.review,
     libraryFilters.sort,
   ]);
 
@@ -983,25 +949,12 @@ const TabContent = ({
 
   const filteredDocuments = useMemo(() => {
     const keyword = searchText.trim().toLowerCase();
+    const activeFilters = normalizeLibraryFilters(libraryFilters);
     const categoryMatches = (doc) => {
-      if (libraryFilters.category === 'all') return true;
-      if (libraryFilters.category === 'regulation') return ['国家规程', '企业标准'].includes(doc.category);
-      if (libraryFilters.category === 'template') return ['措施模板', '验收清单'].includes(doc.category);
+      if (activeFilters.category === 'all') return true;
+      if (activeFilters.category === 'regulation') return ['国家规程', '企业标准'].includes(doc.category);
+      if (activeFilters.category === 'template') return ['措施模板', '验收清单'].includes(doc.category);
       return doc.category === '操作流程';
-    };
-
-    const matchesUpdated = (doc) => {
-      if (libraryFilters.updated === 'all') return true;
-      const date = parseLibraryDate(doc.updatedAt);
-      if (!date) return false;
-      const daysMap = { '30d': 30, '90d': 90, year: 365 };
-      const days = daysMap[libraryFilters.updated] || 0;
-      if (!days) return true;
-      const today = new Date();
-      const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-      const diffDays = Math.ceil((startOfToday - startOfDate) / 86400000);
-      return diffDays >= 0 && diffDays <= days;
     };
 
     return libraryDocuments
@@ -1016,38 +969,22 @@ const TabContent = ({
         ];
         const matchesKeyword = !keyword || fields.some((field) => String(field).toLowerCase().includes(keyword));
         const manageable = canManageDocument(doc);
-        const matchesAccess = libraryFilters.access === 'all'
-          || (libraryFilters.access === 'manage' ? manageable : !manageable);
-        const effectState = getLibraryEffectState(doc).state;
-        const reviewState = getLibraryReviewState(doc).state;
-        const matchesStatus = libraryFilters.status === 'all' || effectState === libraryFilters.status;
-        const matchesProfession = libraryFilters.profession === 'all' || doc.profession === libraryFilters.profession;
-        const matchesSection = libraryFilters.section === 'all' || doc.section === libraryFilters.section;
-        const matchesFileType = libraryFilters.fileType === 'all' || getLibraryFileType(doc) === libraryFilters.fileType;
-        const matchesReview = libraryFilters.review === 'all' || reviewState === libraryFilters.review;
+        const matchesAccess = activeFilters.access === 'all'
+          || (activeFilters.access === 'manage' ? manageable : !manageable);
+        const matchesProfession = activeFilters.profession === 'all' || doc.profession === activeFilters.profession;
+        const matchesSection = activeFilters.section === 'all' || doc.section === activeFilters.section;
+        const matchesFileType = activeFilters.fileType === 'all' || getLibraryFileType(doc) === activeFilters.fileType;
         return matchesKeyword
           && matchesAccess
           && categoryMatches(doc)
-          && matchesStatus
           && matchesProfession
           && matchesSection
-          && matchesFileType
-          && matchesUpdated(doc)
-          && matchesReview;
+          && matchesFileType;
       })
       .sort((a, b) => {
-        if (libraryFilters.sort === 'title') return a.title.localeCompare(b.title, 'zh-CN');
-        if (libraryFilters.sort === 'category') return a.category.localeCompare(b.category, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN');
-        if (libraryFilters.sort === 'updated_desc') {
-          return (parseLibraryDate(b.updatedAt)?.getTime() || 0) - (parseLibraryDate(a.updatedAt)?.getTime() || 0)
-            || a.title.localeCompare(b.title, 'zh-CN');
-        }
-        if (libraryFilters.sort === 'review_asc') {
-          return (parseLibraryDate(a.reviewDate)?.getTime() || Number.MAX_SAFE_INTEGER)
-            - (parseLibraryDate(b.reviewDate)?.getTime() || Number.MAX_SAFE_INTEGER)
-            || a.title.localeCompare(b.title, 'zh-CN');
-        }
-        if (libraryFilters.sort === 'version_desc') {
+        if (activeFilters.sort === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+        if (activeFilters.sort === 'category') return a.category.localeCompare(b.category, 'zh-CN') || a.title.localeCompare(b.title, 'zh-CN');
+        if (activeFilters.sort === 'version_desc') {
           return String(b.version || '').localeCompare(String(a.version || ''), 'zh-CN', { numeric: true })
             || a.title.localeCompare(b.title, 'zh-CN');
         }
@@ -1056,9 +993,11 @@ const TabContent = ({
   }, [libraryDocuments, libraryFilters, searchText, userInfo.department, userInfo.section]);
 
   const activeLibraryFilterCount = useMemo(
-    () => ['access', 'category', 'status', 'profession', 'section', 'fileType', 'updated', 'review']
-      .filter((key) => libraryFilters[key] !== 'all').length
-      + (libraryFilters.sort !== 'title' ? 1 : 0),
+    () => {
+      const activeFilters = normalizeLibraryFilters(libraryFilters);
+      return visibleLibraryFilterKeys.filter((key) => activeFilters[key] !== 'all').length
+        + (activeFilters.sort !== 'title' ? 1 : 0);
+    },
     [libraryFilters]
   );
 
@@ -1128,46 +1067,6 @@ const TabContent = ({
   const libraryListTotal = Number(libraryPagination.total ?? filteredDocuments.length);
   const libraryHasNextPage = Number(libraryPagination.current || 1) < Number(libraryPagination.pages || 1);
   const visibleLibraryCount = libraryDocuments.length;
-  const librarySummary = libraryStats?.summary || {};
-  const libraryStatsCards = [
-    {
-      key: 'total',
-      label: '资料总数',
-      value: formatLibraryNumber(librarySummary.totalDocuments ?? libraryDocuments.length),
-      meta: `${formatLibraryNumber(librarySummary.updatedLast30Days || 0)} 份近 30 日更新`,
-      icon: 'file-document-multiple-outline',
-      color: colors.primary,
-      soft: colors.primarySoft,
-    },
-    {
-      key: 'manage',
-      label: '可维护',
-      value: formatLibraryNumber(librarySummary.manageableDocuments ?? manageableLibraryCount),
-      meta: `${formatLibraryNumber(librarySummary.totalVersions || 0)} 个版本记录`,
-      icon: 'shield-edit-outline',
-      color: colors.secondary,
-      soft: colors.successSoft,
-    },
-    {
-      key: 'download',
-      label: '下载次数',
-      value: formatLibraryNumber(librarySummary.totalDownloads || 0),
-      meta: `${formatLibraryNumber(librarySummary.totalViews || 0)} 次阅览`,
-      icon: 'tray-arrow-down',
-      color: colors.primary,
-      soft: colors.primarySoft,
-    },
-    {
-      key: 'review',
-      label: '复审提醒',
-      value: formatLibraryNumber((librarySummary.reviewOverdue || 0) + (librarySummary.reviewDueSoon || 0)),
-      meta: `${formatLibraryNumber(librarySummary.reviewOverdue || 0)} 已逾期 / ${formatLibraryNumber(librarySummary.reviewDueSoon || 0)} 将到期`,
-      icon: 'calendar-alert-outline',
-      color: colors.warning,
-      soft: colors.warningSoft,
-    },
-  ];
-  const recentLibraryActivities = libraryStats?.recentActivities || [];
 
   const selectedKnowledgeSpace = useMemo(
     () => personalKnowledgeSpaces.find((space) => space.id === selectedSpace) || personalKnowledgeSpaces[0],
@@ -1439,12 +1338,6 @@ const TabContent = ({
     setShowLibraryCreate(true);
   };
 
-  useEffect(() => {
-    if (selectedTab !== 'library' || launchIntent?.type !== 'library-upload') return;
-    openLibraryCreateModal();
-    onLaunchIntentConsumed?.(launchIntent.id);
-  }, [launchIntent, onLaunchIntentConsumed, selectedTab]);
-
   const updateLibraryCreateField = (key, value) => {
     setLibraryCreateForm((current) => ({ ...current, [key]: value }));
     if (libraryCreateError) setLibraryCreateError('');
@@ -1515,8 +1408,9 @@ const TabContent = ({
         throw new Error('本地存储空间不足，未能保存资料。');
       }
       setSearchText('');
-      setLibraryFilters(initialLibraryFilters);
-      await refreshLibraryDocuments({ page: 1, search: '', filters: initialLibraryFilters });
+      const resetFilters = normalizeLibraryFilters(initialLibraryFilters);
+      setLibraryFilters(resetFilters);
+      await refreshLibraryDocuments({ page: 1, search: '', filters: resetFilters });
       await refreshLibraryStats(nextDocuments);
       setSelectedDoc(createdDocument);
       setShowLibraryCreate(false);
@@ -1940,7 +1834,6 @@ const TabContent = ({
 
   const renderDocumentRow = (doc, index) => {
     const managed = canManageDocument(doc);
-    const reviewVisual = getLibraryReviewVisual(doc);
     const fileTypeLabel = getLibraryOptionLabel(libraryFileTypeOptions, getLibraryFileType(doc));
     return (
       <TouchableOpacity
@@ -1948,7 +1841,7 @@ const TabContent = ({
         style={[styles.documentRow, isWide && styles.documentRowWide, index !== filteredDocuments.length - 1 && styles.rowDivider]}
         activeOpacity={0.78}
         accessibilityRole="button"
-        accessibilityLabel={`打开资料：${doc.title}，${doc.version}，${managed ? '可管理' : '可阅览'}，${reviewVisual.label}`}
+        accessibilityLabel={`打开资料：${doc.title}，${doc.version}，${fileTypeLabel}，${managed ? '可管理' : '可阅览'}`}
         onPress={() => handleOpenDocument(doc)}
       >
         <View style={[styles.docIcon, { backgroundColor: doc.color + '16' }]}>
@@ -1964,14 +1857,14 @@ const TabContent = ({
             <Text style={styles.docPathText} numberOfLines={1}>{doc.profession} / {doc.section}</Text>
           </View>
           <View style={styles.docSignalRow}>
-            <View style={[styles.docSignalBadge, { backgroundColor: reviewVisual.background }]}>
-              <MaterialCommunityIcons name={reviewVisual.icon} size={13} color={reviewVisual.color} />
-              <Text style={[styles.docSignalText, { color: reviewVisual.color }]}>{reviewVisual.label}</Text>
+            <View style={styles.docSignalBadge}>
+              <MaterialCommunityIcons name="file-document-outline" size={13} color={colors.primary} />
+              <Text style={styles.docSignalText}>{fileTypeLabel}</Text>
             </View>
-            <Text style={styles.docSignalMeta} numberOfLines={1}>{fileTypeLabel} · 更新 {formatLibraryDate(doc.updatedAt)}</Text>
+            <Text style={styles.docSignalMeta} numberOfLines={1}>{doc.category} · {doc.owner || '发布单位未设置'}</Text>
           </View>
           <View style={styles.docCompactMeta}>
-            <Text style={styles.docOwner} numberOfLines={1}>{doc.category} · {doc.owner}</Text>
+            <Text style={styles.docOwner} numberOfLines={1}>已生效资料 · {formatLibraryDate(doc.effectiveDate || doc.updatedAt)}</Text>
             {renderPermissionBadge(doc)}
           </View>
         </View>
@@ -2089,16 +1982,14 @@ const TabContent = ({
   const libraryFilterOptionSets = {
     access: libraryAccessOptions,
     category: libraryCategoryOptions,
-    status: libraryStatusOptions,
     profession: libraryProfessionOptions,
     section: librarySectionOptions,
     fileType: libraryFileTypeOptions,
-    updated: libraryUpdatedOptions,
-    review: libraryReviewOptions,
     sort: librarySortOptions,
   };
 
-  const libraryFilterChips = Object.entries(libraryFilters)
+  const libraryFilterChips = [...visibleLibraryFilterKeys, 'sort']
+    .map((key) => [key, normalizeLibraryFilters(libraryFilters)[key]])
     .map(([key, value]) => {
       const isDefault = key === 'sort' ? value === 'title' : value === 'all';
       if (isDefault) return null;
@@ -2111,7 +2002,7 @@ const TabContent = ({
 
   const clearLibraryFilter = (key) => {
     setLibraryFilters((current) => ({
-      ...current,
+      ...normalizeLibraryFilters(current),
       [key]: key === 'sort' ? 'title' : 'all',
     }));
   };
@@ -2130,7 +2021,7 @@ const TabContent = ({
             accessibilityRole="button"
             accessibilityLabel={`筛选资料${activeLibraryFilterCount ? `，已启用 ${activeLibraryFilterCount} 项` : ''}`}
             onPress={() => {
-              setLibraryFilterDraft(libraryFilters);
+              setLibraryFilterDraft(normalizeLibraryFilters(libraryFilters));
               setShowLibraryFilters(true);
             }}
           >
@@ -2159,7 +2050,7 @@ const TabContent = ({
               <MaterialCommunityIcons name="close" size={15} color={colors.primary} />
             </TouchableOpacity>
           ))}
-          <TouchableOpacity style={styles.libraryClearFilters} onPress={() => setLibraryFilters(initialLibraryFilters)} activeOpacity={0.72}>
+          <TouchableOpacity style={styles.libraryClearFilters} onPress={() => setLibraryFilters(normalizeLibraryFilters(initialLibraryFilters))} activeOpacity={0.72}>
             <Text style={styles.libraryClearFiltersText}>清除全部</Text>
           </TouchableOpacity>
         </ScrollView>
@@ -2174,14 +2065,14 @@ const TabContent = ({
       {libraryListLoading && filteredDocuments.length === 0 ? (
         <View style={styles.libraryListLoading}>
           <ActivityIndicator color={colors.primary} />
-          <Text style={styles.libraryListLoadingText}>正在读取资料清单</Text>
+          <Text style={styles.libraryListLoadingText}>正在读取资料结果</Text>
         </View>
       ) : filteredDocuments.length > 0 ? (
         <View style={styles.listCard}>
           {isWide ? (
             <View style={styles.documentTableHeader}>
               <Text style={[styles.documentTableLabel, styles.documentTableMain]}>资料与归属</Text>
-              <Text style={styles.documentTableLabel}>状态与权限</Text>
+              <Text style={styles.documentTableLabel}>文件与权限</Text>
             </View>
           ) : null}
           {filteredDocuments.map(renderDocumentRow)}
@@ -2191,7 +2082,7 @@ const TabContent = ({
           <View style={styles.libraryEmptyIcon}><MaterialCommunityIcons name="file-search-outline" size={30} color={colors.primary} /></View>
           <Text style={styles.libraryEmptyTitle}>没有符合条件的资料</Text>
           <Text style={styles.libraryEmptyText}>试试清除筛选、缩短关键词，或进入对应专业继续浏览。</Text>
-          <TouchableOpacity style={styles.libraryEmptyAction} onPress={() => { setSearchText(''); setLibraryFilters(initialLibraryFilters); }} activeOpacity={0.8}>
+          <TouchableOpacity style={styles.libraryEmptyAction} onPress={() => { setSearchText(''); setLibraryFilters(normalizeLibraryFilters(initialLibraryFilters)); }} activeOpacity={0.8}>
             <Text style={styles.libraryEmptyActionText}>重置查找条件</Text>
           </TouchableOpacity>
         </View>
@@ -2300,7 +2191,6 @@ const TabContent = ({
         renderLibraryResultsSection(false)
       ) : null}
       {renderDocumentModal()}
-      {renderLibraryCreateModal()}
       {renderLibraryFilterModal()}
     </ScrollView>
   );
@@ -3140,7 +3030,7 @@ const TabContent = ({
           <View style={styles.libraryFilterHeader}>
             <View>
               <Text style={styles.libraryFilterTitle}>上传资料</Text>
-              <Text style={styles.libraryFilterCaption}>创建一份可检索、可版本管理的资料库文件</Text>
+              <Text style={styles.libraryFilterCaption}>上传已生效文件，并补充归属与检索信息</Text>
             </View>
             <TouchableOpacity
               style={styles.iconButton}
@@ -3289,29 +3179,16 @@ const TabContent = ({
               </View>
             </View>
 
-            <View style={styles.libraryCreateGrid}>
-              <View style={[styles.libraryCreateField, styles.libraryCreateFieldHalf]}>
-                <Text style={styles.libraryCreateLabel}>复审日期</Text>
-                <TextInput
-                  style={styles.libraryCreateInput}
-                  value={libraryCreateForm.reviewDate}
-                  onChangeText={(value) => updateLibraryCreateField('reviewDate', value)}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.subtext}
-                  editable={!libraryCreateSaving}
-                />
-              </View>
-              <View style={[styles.libraryCreateField, styles.libraryCreateFieldHalf]}>
-                <Text style={styles.libraryCreateLabel}>标签</Text>
-                <TextInput
-                  style={styles.libraryCreateInput}
-                  value={libraryCreateForm.tags}
-                  onChangeText={(value) => updateLibraryCreateField('tags', value)}
-                  placeholder="过断层、审批、现场确认"
-                  placeholderTextColor={colors.subtext}
-                  editable={!libraryCreateSaving}
-                />
-              </View>
+            <View style={styles.libraryCreateField}>
+              <Text style={styles.libraryCreateLabel}>标签</Text>
+              <TextInput
+                style={styles.libraryCreateInput}
+                value={libraryCreateForm.tags}
+                onChangeText={(value) => updateLibraryCreateField('tags', value)}
+                placeholder="过断层、审批、现场确认"
+                placeholderTextColor={colors.subtext}
+                editable={!libraryCreateSaving}
+              />
             </View>
 
             <View style={styles.libraryCreateField}>
@@ -3352,7 +3229,7 @@ const TabContent = ({
               onPress={handleCreateLibraryDocument}
             >
               {libraryCreateSaving ? <ActivityIndicator size="small" color={colors.white} /> : null}
-              <Text style={styles.libraryCreateSubmitText}>{libraryCreateSaving ? '上传中' : '创建资料'}</Text>
+              <Text style={styles.libraryCreateSubmitText}>{libraryCreateSaving ? '上传中' : '上传入库'}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -3364,12 +3241,9 @@ const TabContent = ({
     const optionGroups = [
       { key: 'access', title: '我的权限', options: libraryAccessOptions },
       { key: 'category', title: '资料类型', options: libraryCategoryOptions },
-      { key: 'status', title: '效力状态', options: libraryStatusOptions },
       { key: 'profession', title: '专业', options: libraryProfessionOptions },
       { key: 'section', title: '科室', options: librarySectionOptions },
       { key: 'fileType', title: '文件类型', options: libraryFileTypeOptions },
-      { key: 'updated', title: '更新时间', options: libraryUpdatedOptions },
-      { key: 'review', title: '复审状态', options: libraryReviewOptions },
       { key: 'sort', title: '排序方式', options: librarySortOptions },
     ];
     return (
@@ -3379,7 +3253,7 @@ const TabContent = ({
           <View style={[styles.modalSheet, styles.libraryFilterSheet]}>
             <View style={styles.modalHandle} />
             <View style={styles.libraryFilterHeader}>
-              <View><Text style={styles.libraryFilterTitle}>筛选资料</Text><Text style={styles.libraryFilterCaption}>按权限、归属、文件类型、更新和复审状态缩小范围</Text></View>
+              <View><Text style={styles.libraryFilterTitle}>筛选资料</Text><Text style={styles.libraryFilterCaption}>按权限、归属、资料类型和文件类型缩小范围</Text></View>
               <TouchableOpacity style={styles.iconButton} accessibilityRole="button" accessibilityLabel="关闭筛选" onPress={() => setShowLibraryFilters(false)}><MaterialCommunityIcons name="close" size={22} color={colors.text} /></TouchableOpacity>
             </View>
             <ScrollView style={styles.libraryFilterScroll} contentContainerStyle={styles.libraryFilterScrollContent} showsVerticalScrollIndicator={false}>
@@ -3401,8 +3275,8 @@ const TabContent = ({
               ))}
             </ScrollView>
             <View style={styles.libraryFilterFooter}>
-              <TouchableOpacity style={styles.libraryFilterReset} onPress={() => setLibraryFilterDraft(initialLibraryFilters)} activeOpacity={0.76}><Text style={styles.libraryFilterResetText}>重置</Text></TouchableOpacity>
-              <TouchableOpacity style={styles.libraryFilterApply} onPress={() => { setLibraryFilters(libraryFilterDraft); setShowLibraryFilters(false); }} activeOpacity={0.82}><Text style={styles.libraryFilterApplyText}>查看筛选结果</Text></TouchableOpacity>
+              <TouchableOpacity style={styles.libraryFilterReset} onPress={() => setLibraryFilterDraft(normalizeLibraryFilters(initialLibraryFilters))} activeOpacity={0.76}><Text style={styles.libraryFilterResetText}>重置</Text></TouchableOpacity>
+              <TouchableOpacity style={styles.libraryFilterApply} onPress={() => { setLibraryFilters(normalizeLibraryFilters(libraryFilterDraft)); setShowLibraryFilters(false); }} activeOpacity={0.82}><Text style={styles.libraryFilterApplyText}>查看筛选结果</Text></TouchableOpacity>
             </View>
           </View>
         </View>
@@ -3862,51 +3736,6 @@ const styles = StyleSheet.create({
   },
   disabledButton: {
     opacity: 0.55,
-  },
-  libraryEntryStack: {
-    gap: 10,
-  },
-  libraryEntryCard: {
-    minHeight: 78,
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: borderRadius.card,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    ...shadows.light,
-  },
-  libraryEntryUploadCard: {
-    backgroundColor: colors.primarySoft,
-  },
-  libraryEntryIcon: {
-    width: 46,
-    height: 46,
-    borderRadius: borderRadius.button,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderSoft,
-    marginRight: 12,
-  },
-  libraryEntryBody: {
-    flex: 1,
-    minWidth: 0,
-  },
-  libraryEntryTitle: {
-    color: colors.text,
-    fontSize: typography.fontSize.body,
-    fontWeight: typography.fontWeight.black,
-    lineHeight: 21,
-  },
-  libraryEntryMeta: {
-    marginTop: 4,
-    color: colors.textSecondary,
-    fontSize: typography.fontSize.caption,
-    fontWeight: typography.fontWeight.semibold,
-    lineHeight: 17,
   },
   libraryStatsSection: {
     marginTop: 18,
@@ -4843,10 +4672,12 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 8,
     borderRadius: borderRadius.small,
+    backgroundColor: colors.primarySoft,
   },
   docSignalText: {
+    color: colors.primary,
     fontSize: typography.fontSize.tiny,
-    fontWeight: typography.fontWeight.extrabold,
+    fontWeight: typography.fontWeight.bold,
   },
   docSignalMeta: {
     flexShrink: 1,

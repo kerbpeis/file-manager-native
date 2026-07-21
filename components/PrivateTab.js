@@ -559,7 +559,9 @@ const PrivateTab = memo(({
   const [privateLoading, setPrivateLoading] = useState(false);
   const [favoriteSyncing, setFavoriteSyncing] = useState(false);
   const [favoriteSyncError, setFavoriteSyncError] = useState('');
+  const [privateSyncing, setPrivateSyncing] = useState(false);
   const [privateSyncError, setPrivateSyncError] = useState('');
+  const [privateSyncedAt, setPrivateSyncedAt] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [importFeedback, setImportFeedback] = useState(null);
@@ -580,6 +582,7 @@ const PrivateTab = memo(({
   const [canReviewShareRequests, setCanReviewShareRequests] = useState(false);
   const [reviewActionId, setReviewActionId] = useState(null);
   const [reviewError, setReviewError] = useState('');
+  const [actionInboxVisible, setActionInboxVisible] = useState(false);
   const [learningProgress, setLearningProgress] = useState([]);
   const [learningUpdatingId, setLearningUpdatingId] = useState(null);
   const [learningError, setLearningError] = useState('');
@@ -617,6 +620,7 @@ const PrivateTab = memo(({
   const [deletingFolderId, setDeletingFolderId] = useState(null);
   const [assigningFolderId, setAssigningFolderId] = useState(null);
   const [selectedFolderItemIds, setSelectedFolderItemIds] = useState([]);
+  const [folderActionTargetId, setFolderActionTargetId] = useState(null);
   const [documentSearchQuery, setDocumentSearchQuery] = useState('');
   const [documentBrowsePath, setDocumentBrowsePath] = useState({ profession: null, section: null, groupKey: null });
   const [selectedReferenceKeys, setSelectedReferenceKeys] = useState([]);
@@ -708,24 +712,29 @@ const PrivateTab = memo(({
   }, []);
 
   const refreshRemotePrivateWorkspace = useCallback(async ({ isActive = () => true } = {}) => {
+    if (isActive()) setPrivateSyncing(true);
     const result = await loadRemotePrivateWorkspace({ withMeta: true });
     if (!isActive()) return result;
 
     if (!result?.remote) {
       remoteWorkspaceHydrated.current = false;
+      setPrivateSyncing(false);
       setPrivateSyncError('');
       return result;
     }
 
     if (result.error) {
+      setPrivateSyncing(false);
       setPrivateSyncError(result.error);
       return result;
     }
 
     if (result.exists && result.workspace) {
       applyRemotePrivateWorkspace(result.workspace);
+      if (result.updatedAt) setPrivateSyncedAt(result.updatedAt);
     }
     remoteWorkspaceHydrated.current = true;
+    setPrivateSyncing(false);
     setPrivateSyncError('');
     return result;
   }, [applyRemotePrivateWorkspace]);
@@ -840,16 +849,21 @@ const PrivateTab = memo(({
       clearTimeout(remoteWorkspaceSaveTimer.current);
     }
     remoteWorkspaceSaveTimer.current = setTimeout(async () => {
+      setPrivateSyncing(true);
       const result = await saveRemotePrivateWorkspace(workspace, { withMeta: true });
       if (!result?.remote) {
+        setPrivateSyncing(false);
         setPrivateSyncError('');
         return;
       }
       if (result.error) {
+        setPrivateSyncing(false);
         setPrivateSyncError(result.error);
         return;
       }
       lastRemoteWorkspaceSignature.current = signature;
+      setPrivateSyncedAt(result.updatedAt || new Date().toISOString());
+      setPrivateSyncing(false);
       setPrivateSyncError('');
     }, 800);
 
@@ -1416,6 +1430,9 @@ const PrivateTab = memo(({
   }, [activeFolderId, bookmarks, knowledgeItems, searchQuery, selectedBookmarkId]);
 
   const pendingTaskCount = myTasks.length;
+  const pendingShareReviewCount = canReviewShareRequests ? reviewShareRequests.length : 0;
+  const actionInboxCount = pendingTaskCount + pendingShareReviewCount;
+  const hasActionInboxSignal = actionInboxCount > 0 || Boolean(reviewError);
   const displayName = userInfo.name || '个人知识库';
   const displayInitial = (userInfo.name || userInfo.section || '知').charAt(0);
   const privateSummary = useMemo(() => {
@@ -2096,6 +2113,52 @@ const PrivateTab = memo(({
     setFolderDraft({ name: '' });
   };
 
+  const openFolderActionPanel = (folder) => {
+    if (!folder?.id) return;
+    setDeletingFolderId(null);
+    setFolderActionTargetId(folder.id);
+  };
+
+  const closeFolderActionPanel = () => {
+    setFolderActionTargetId(null);
+  };
+
+  const openFolderFromActionPanel = (folder) => {
+    if (!folder?.id) return;
+    setSelectedItemIds([]);
+    setActiveFolderId(folder.id);
+    closeFolderActionPanel();
+  };
+
+  const assignFolderFromActionPanel = (folder) => {
+    if (!folder?.id) return;
+    closeFolderActionPanel();
+    openAssignFolderModal(folder);
+  };
+
+  const renameFolderFromActionPanel = (folder) => {
+    if (!folder?.id) return;
+    closeFolderActionPanel();
+    openFolderEditModal('edit', folder);
+  };
+
+  const deleteFolderFromActionPanel = (folder) => {
+    if (!folder?.id) return;
+    const perform = () => {
+      closeFolderActionPanel();
+      confirmDeleteFolder(folder);
+    };
+    const message = `删除“${folder.name}”只会取消文件夹归档，不会删除其中资料。`;
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm(message)) perform();
+      return;
+    }
+    Alert.alert('删除文件夹', message, [
+      { text: '取消', style: 'cancel' },
+      { text: '删除', style: 'destructive', onPress: perform },
+    ]);
+  };
+
   const openFolderEditModal = (mode, folder) => {
     setFolderEditMode(mode);
     setEditingFolderId(folder?.id || null);
@@ -2171,6 +2234,7 @@ const PrivateTab = memo(({
       setSelectedFolderItemIds([]);
       setFolderPanelMode('list');
     }
+    if (folderActionTargetId === folder.id) setFolderActionTargetId(null);
     setDeletingFolderId(null);
     showFeedback('文件夹已删除');
   };
@@ -2422,28 +2486,196 @@ const PrivateTab = memo(({
   );
 
   const renderTaskInbox = () => {
-    if (!pendingTaskCount) return null;
+    const summaryParts = [
+      pendingTaskCount ? `协作 ${pendingTaskCount} 项` : '',
+      pendingShareReviewCount ? `共享审核 ${pendingShareReviewCount} 项` : '',
+    ].filter(Boolean);
+    const inboxText = summaryParts.length
+      ? `${summaryParts.join(' · ')}需要处理`
+      : reviewError
+        ? '共享审核同步异常，点此查看'
+        : '当前没有需要处理的事项';
+    const inboxIcon = reviewError
+      ? 'alert-circle-outline'
+      : pendingTaskCount
+        ? 'handshake-outline'
+        : pendingShareReviewCount
+          ? 'clipboard-check-outline'
+          : 'check-circle-outline';
+    const inboxIconColor = reviewError ? colors.rose : colors.secondary;
+
     return (
       <TouchableOpacity
-        style={styles.taskInbox}
+        style={[styles.taskInbox, !hasActionInboxSignal && styles.taskInboxQuiet]}
         activeOpacity={0.78}
         accessibilityRole="button"
-        accessibilityLabel={`查看搭子待处理事项，共 ${pendingTaskCount} 项`}
-        onPress={() => onTabChange?.('community')}
+        accessibilityLabel={hasActionInboxSignal ? `查看待处理事项，共 ${actionInboxCount} 项` : '暂无待处理事项'}
+        onPress={() => {
+          if (hasActionInboxSignal) {
+            setActionInboxVisible(true);
+            return;
+          }
+          onTabChange?.('community');
+        }}
       >
-        <View style={styles.taskInboxIcon}>
-          <MaterialCommunityIcons name="handshake-outline" size={22} color={colors.secondary} />
+        <View style={[styles.taskInboxIcon, reviewError && styles.taskInboxIconError]}>
+          <MaterialCommunityIcons name={inboxIcon} size={22} color={inboxIconColor} />
         </View>
         <View style={styles.taskInboxBody}>
           <Text style={styles.taskInboxTitle}>待我处理</Text>
           <Text style={styles.taskInboxText} numberOfLines={1}>
-            搭子里有 {pendingTaskCount} 项协作事项需要查看
+            {inboxText}
           </Text>
         </View>
         <MaterialCommunityIcons name="chevron-right" size={22} color={colors.textSecondary} />
       </TouchableOpacity>
     );
   };
+
+  const renderActionInboxModal = () => (
+    <Modal visible={actionInboxVisible} transparent animationType="fade" onRequestClose={() => setActionInboxVisible(false)}>
+      <View style={styles.modalOverlay}>
+        <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setActionInboxVisible(false)} />
+        <View style={[styles.sheet, styles.actionInboxSheet]}>
+          <View style={styles.actionInboxHeader}>
+            <View style={styles.actionInboxTitleBlock}>
+              <Text style={styles.sheetTitle}>待我处理</Text>
+              <Text style={styles.sheetCaption}>
+                {actionInboxCount ? `共有 ${actionInboxCount} 项需要处理` : '当前没有需要处理的事项'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.documentPickerClose}
+              activeOpacity={0.72}
+              accessibilityRole="button"
+              accessibilityLabel="关闭待处理事项"
+              onPress={() => setActionInboxVisible(false)}
+            >
+              <MaterialCommunityIcons name="close" size={18} color={colors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+
+          {pendingTaskCount ? (
+            <TouchableOpacity
+              style={styles.actionInboxRoute}
+              activeOpacity={0.78}
+              accessibilityRole="button"
+              accessibilityLabel="前往搭子处理协作事项"
+              onPress={() => {
+                setActionInboxVisible(false);
+                onTabChange?.('community');
+              }}
+            >
+              <View style={styles.actionInboxRouteIcon}>
+                <MaterialCommunityIcons name="handshake-outline" size={21} color={colors.secondary} />
+              </View>
+              <View style={styles.actionInboxRouteBody}>
+                <Text style={styles.actionInboxRouteTitle}>搭子协作</Text>
+                <Text style={styles.actionInboxRouteText}>{pendingTaskCount} 项协作邀请、审批或任务进展待查看</Text>
+              </View>
+              <View style={styles.actionInboxRouteButton}>
+                <Text style={styles.actionInboxRouteButtonText}>去处理</Text>
+              </View>
+            </TouchableOpacity>
+          ) : null}
+
+          {canReviewShareRequests || reviewError ? (
+            <View style={styles.actionInboxGroup}>
+              <View style={styles.actionInboxGroupHeader}>
+                <Text style={styles.actionInboxGroupTitle}>共享审核</Text>
+                <TouchableOpacity
+                  style={styles.actionInboxRefresh}
+                  activeOpacity={0.72}
+                  accessibilityRole="button"
+                  accessibilityLabel="刷新共享审核"
+                  onPress={() => refreshShareRequests()}
+                >
+                  <MaterialCommunityIcons name="refresh" size={17} color={colors.textSecondary} />
+                </TouchableOpacity>
+              </View>
+
+              {reviewError ? (
+                <View style={styles.shareReviewError}>
+                  <MaterialCommunityIcons name="alert-circle-outline" size={16} color={colors.rose} />
+                  <Text style={styles.shareReviewErrorText} numberOfLines={2}>{reviewError}</Text>
+                </View>
+              ) : null}
+
+              {reviewShareRequests.length ? reviewShareRequests.slice(0, 4).map((request) => {
+                const approving = reviewActionId === `${request.id}:approved`;
+                const rejecting = reviewActionId === `${request.id}:rejected`;
+                const disabled = Boolean(reviewActionId);
+                const requesterName = request.requester?.name || '申请人';
+                const targetLine = [
+                  request.targetProfession,
+                  request.targetSection,
+                  request.targetCategory,
+                ].filter(Boolean).join(' · ');
+
+                return (
+                  <View key={request.id} style={styles.shareReviewRow}>
+                    <View style={styles.shareReviewRowBody}>
+                      <Text style={styles.shareReviewRowTitle} numberOfLines={1}>{request.title}</Text>
+                      <Text style={styles.shareReviewRowMeta} numberOfLines={1}>
+                        {requesterName}{targetLine ? ` · ${targetLine}` : ''}
+                      </Text>
+                      {request.reason ? (
+                        <Text style={styles.shareReviewReason} numberOfLines={2}>{request.reason}</Text>
+                      ) : null}
+                    </View>
+                    <View style={styles.shareReviewActions}>
+                      <TouchableOpacity
+                        style={[styles.shareReviewAction, styles.shareReviewApprove, disabled && styles.shareReviewActionDisabled]}
+                        activeOpacity={0.74}
+                        accessibilityRole="button"
+                        accessibilityLabel={`通过共享申请：${request.title}`}
+                        accessibilityState={{ disabled }}
+                        disabled={disabled}
+                        onPress={() => reviewShareRequest(request, 'approved')}
+                      >
+                        <MaterialCommunityIcons name={approving ? 'loading' : 'check'} size={16} color={colors.white} />
+                        <Text style={styles.shareReviewApproveText}>{approving ? '处理中' : '通过'}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.shareReviewAction, styles.shareReviewReject, disabled && styles.shareReviewActionDisabled]}
+                        activeOpacity={0.74}
+                        accessibilityRole="button"
+                        accessibilityLabel={`退回共享申请：${request.title}`}
+                        accessibilityState={{ disabled }}
+                        disabled={disabled}
+                        onPress={() => reviewShareRequest(request, 'rejected')}
+                      >
+                        <MaterialCommunityIcons name={rejecting ? 'loading' : 'close'} size={16} color={colors.rose} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              }) : !reviewError ? (
+                <View style={styles.actionInboxEmpty}>
+                  <MaterialCommunityIcons name="check-circle-outline" size={18} color={colors.secondary} />
+                  <Text style={styles.actionInboxEmptyText}>暂无共享审核事项</Text>
+                </View>
+              ) : null}
+
+              {reviewShareRequests.length > 4 ? (
+                <Text style={styles.actionInboxMoreText}>还有 {reviewShareRequests.length - 4} 项共享审核，可刷新后继续处理。</Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          {!actionInboxCount && !reviewError ? (
+            <View style={styles.actionInboxEmptyLarge}>
+              <MaterialCommunityIcons name="check-decagram-outline" size={28} color={colors.secondary} />
+              <Text style={styles.actionInboxEmptyTitle}>今天很清爽</Text>
+              <Text style={[styles.actionInboxEmptyText, styles.actionInboxEmptyTextCentered]}>
+                没有协作事项或知识库共享审核需要处理。
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      </View>
+    </Modal>
+  );
 
   const renderShareReviewQueue = () => {
     if (!canReviewShareRequests && !reviewError) return null;
@@ -2939,22 +3171,32 @@ const PrivateTab = memo(({
   };
 
   const renderPrivateSyncStatus = () => {
-    if (!privateSyncError) return null;
+    if (!privateSyncing && !privateSyncError) return null;
+    const isError = Boolean(privateSyncError);
+    const syncedLabel = privateSyncedAt
+      ? ` · 上次 ${new Date(privateSyncedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
+      : '';
     return (
-      <View style={[styles.favoriteSyncBanner, styles.favoriteSyncBannerError]}>
-        <MaterialCommunityIcons name="cloud-alert-outline" size={18} color={colors.errorText} />
-        <Text style={[styles.favoriteSyncText, styles.favoriteSyncTextError]} numberOfLines={2}>
-          个人知识空间同步失败：{privateSyncError}
+      <View style={[styles.favoriteSyncBanner, isError && styles.favoriteSyncBannerError]}>
+        <MaterialCommunityIcons
+          name={isError ? 'cloud-alert-outline' : 'cloud-sync-outline'}
+          size={18}
+          color={isError ? colors.errorText : colors.secondary}
+        />
+        <Text style={[styles.favoriteSyncText, isError && styles.favoriteSyncTextError]} numberOfLines={2}>
+          {isError ? `个人知识空间同步失败：${privateSyncError}` : `正在保存个人知识库${syncedLabel}`}
         </Text>
-        <TouchableOpacity
-          style={styles.favoriteSyncRetry}
-          activeOpacity={0.72}
-          accessibilityRole="button"
-          accessibilityLabel="重试同步个人知识空间"
-          onPress={() => refreshRemotePrivateWorkspace()}
-        >
-          <Text style={styles.favoriteSyncRetryText}>重试</Text>
-        </TouchableOpacity>
+        {isError ? (
+          <TouchableOpacity
+            style={styles.favoriteSyncRetry}
+            activeOpacity={0.72}
+            accessibilityRole="button"
+            accessibilityLabel="重试同步个人知识空间"
+            onPress={() => refreshRemotePrivateWorkspace()}
+          >
+            <Text style={styles.favoriteSyncRetryText}>重试</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   };
@@ -3261,7 +3503,6 @@ const PrivateTab = memo(({
         <View style={styles.knowledgeBody}>
           <View style={styles.knowledgeTitleRow}>
             <Text style={styles.knowledgeTitle} numberOfLines={1}>{folder.name}</Text>
-            <MaterialCommunityIcons name="chevron-right" size={18} color={colors.textSecondary} />
           </View>
           <Text style={styles.knowledgeMeta} numberOfLines={1}>
             文件夹 · {count} 项内容
@@ -3270,9 +3511,33 @@ const PrivateTab = memo(({
             点击查看该文件夹中的资料、导入文件和笔记。
           </Text>
         </View>
+        <View style={styles.knowledgeFolderTail}>
+          <TouchableOpacity
+            style={styles.knowledgeFolderMore}
+            activeOpacity={0.72}
+            accessibilityRole="button"
+            accessibilityLabel={`管理文件夹：${folder.name}`}
+            onPress={(event) => {
+              event?.stopPropagation?.();
+              openFolderActionPanel(folder);
+            }}
+          >
+            <MaterialCommunityIcons name="dots-horizontal" size={19} color={colors.textSecondary} />
+          </TouchableOpacity>
+          <MaterialCommunityIcons name="chevron-right" size={18} color={colors.textSecondary} />
+        </View>
       </TouchableOpacity>
     );
   };
+
+  const renderFolderSectionHeader = () => (
+    <View style={styles.knowledgeSectionHeader}>
+      <View style={styles.knowledgeSectionTitleBlock}>
+        <Text style={styles.knowledgeSectionTitle}>文件夹</Text>
+        <Text style={styles.knowledgeSectionMeta}>{currentBookmarkFolders.length} 个 · 仅整理当前书签内容</Text>
+      </View>
+    </View>
+  );
 
   const renderKnowledgeBoard = () => (
     <View style={styles.knowledgeBoard}>
@@ -3342,6 +3607,13 @@ const PrivateTab = memo(({
             accessibilityRole="button"
             accessibilityLabel="管理文件夹"
             onPress={() => {
+              Keyboard.dismiss();
+              setFolderActionTargetId(null);
+              setDeletingFolderId(null);
+              setAssigningFolderId(null);
+              setEditingFolderId(null);
+              setSelectedFolderItemIds([]);
+              setFolderDraft({ name: '' });
               setFolderPanelMode('list');
               setFolderModalVisible(true);
             }}
@@ -3437,6 +3709,7 @@ const PrivateTab = memo(({
               </Text>
             </TouchableOpacity>
           ) : null}
+          {!isSearching && !activeFolder ? renderFolderSectionHeader() : null}
           {!isSearching && !activeFolder ? currentBookmarkFolders.map(renderFolderContentRow) : null}
           {visibleItems.length === 0 && (isSearching || activeFolder || currentBookmarkFolders.length === 0) ? (
             <View style={styles.emptyState}>
@@ -3449,14 +3722,62 @@ const PrivateTab = memo(({
                   ? '换个关键词试试，或从资料库加入资料。'
                   : activeFolder
                     ? '可以在这里直接添加资料、导入文件，或从文件夹面板加入已有内容。'
-                    : '可以添加资料、导入文件，或先写一条个人笔记。'}
+                    : '可以添加资料、导入文件，或用工具栏“文件夹”管理分类。'}
               </Text>
+              {!isSearching && !activeFolder && currentBookmarkFolders.length === 0 ? (
+                <TouchableOpacity
+                  style={styles.emptyCreateFolderButton}
+                  activeOpacity={0.76}
+                  accessibilityRole="button"
+                  accessibilityLabel={`在${activeBookmark.name}中新建文件夹`}
+                  onPress={() => openFolderEditModal('create')}
+                >
+                  <MaterialCommunityIcons name="folder-plus-outline" size={16} color={colors.secondary} />
+                  <Text style={styles.emptyCreateFolderText}>创建文件夹</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           ) : (
             visibleItems.map(renderKnowledgeItem)
           )}
         </View>
       </View>
+    </View>
+  );
+
+  const renderKnowledgeManagementSection = () => (
+    <View style={styles.privateManagementSection}>
+      <View style={styles.privateManagementHeader}>
+        <View style={styles.privateManagementTitleBlock}>
+          <Text style={styles.privateManagementTitle}>知识库管理</Text>
+          <Text style={styles.privateManagementMeta} numberOfLines={1}>按书签与文件夹整理个人资料</Text>
+        </View>
+      </View>
+      <View style={[styles.searchBarContainer, styles.privateManagementSearch]}>
+        <MaterialCommunityIcons name="magnify" size={20} color={colors.textSecondary} style={styles.searchIconLeft} />
+        <TextInput
+          ref={searchInputRef}
+          style={styles.searchInput}
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          placeholder="搜索我的资料、笔记、摘录..."
+          placeholderTextColor={colors.textTertiary}
+          returnKeyType="search"
+          clearButtonMode="while-editing"
+        />
+        {searchQuery.length > 0 ? (
+          <TouchableOpacity
+            style={styles.searchClearButton}
+            activeOpacity={0.72}
+            accessibilityRole="button"
+            accessibilityLabel="清空我的资料搜索"
+            onPress={() => setSearchQuery('')}
+          >
+            <MaterialCommunityIcons name="close-circle" size={18} color={colors.textTertiary} />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      {renderKnowledgeBoard()}
     </View>
   );
 
@@ -3578,6 +3899,89 @@ const PrivateTab = memo(({
     </Modal>
   );
 
+  const renderFolderActionModal = () => {
+    const folder = currentBookmarkFolders.find((item) => item.id === folderActionTargetId);
+    if (!folder) return null;
+    const count = folderItemCounts[folder.id] || 0;
+    const actionRows = [
+      {
+        id: 'open',
+        icon: 'folder-open-outline',
+        title: '打开文件夹',
+        caption: `查看其中 ${count} 项内容`,
+        tone: 'default',
+        onPress: () => openFolderFromActionPanel(folder),
+      },
+      {
+        id: 'assign',
+        icon: 'file-plus-outline',
+        title: '添加内容',
+        caption: '从当前书签已有内容中选择加入',
+        tone: 'default',
+        onPress: () => assignFolderFromActionPanel(folder),
+      },
+      {
+        id: 'rename',
+        icon: 'pencil-outline',
+        title: '重命名',
+        caption: '修改这个文件夹名称',
+        tone: 'default',
+        onPress: () => renameFolderFromActionPanel(folder),
+      },
+      {
+        id: 'delete',
+        icon: 'trash-can-outline',
+        title: '删除文件夹',
+        caption: '只取消归档，不删除资料',
+        tone: 'danger',
+        onPress: () => deleteFolderFromActionPanel(folder),
+      },
+    ];
+
+    return (
+      <Modal visible transparent animationType="fade" onRequestClose={closeFolderActionPanel}>
+        <View style={styles.modalOverlay}>
+          <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={closeFolderActionPanel} />
+          <View style={[styles.sheet, styles.folderActionSheet]}>
+            <View style={styles.folderActionHeader}>
+              <View style={styles.folderActionIcon}>
+                <MaterialCommunityIcons name="folder-outline" size={22} color={colors.secondary} />
+              </View>
+              <View style={styles.folderActionTitleBlock}>
+                <Text style={styles.folderActionTitle} numberOfLines={1}>{folder.name}</Text>
+                <Text style={styles.folderActionCaption}>{count} 项内容 · 属于「{activeBookmark.name}」</Text>
+              </View>
+              <TouchableOpacity style={styles.documentPickerClose} activeOpacity={0.72} onPress={closeFolderActionPanel}>
+                <MaterialCommunityIcons name="close" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <View style={styles.folderActionList}>
+              {actionRows.map((action) => (
+                <TouchableOpacity
+                  key={action.id}
+                  style={styles.folderActionRow}
+                  activeOpacity={0.74}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${action.title}：${folder.name}`}
+                  onPress={action.onPress}
+                >
+                  <View style={[styles.folderActionRowIcon, action.tone === 'danger' && styles.folderActionRowIconDanger]}>
+                    <MaterialCommunityIcons name={action.icon} size={20} color={action.tone === 'danger' ? colors.rose : colors.secondary} />
+                  </View>
+                  <View style={styles.folderActionRowBody}>
+                    <Text style={[styles.folderActionRowTitle, action.tone === 'danger' && styles.folderActionRowTitleDanger]}>{action.title}</Text>
+                    <Text style={styles.folderActionRowCaption}>{action.caption}</Text>
+                  </View>
+                  <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textTertiary} />
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
   const renderFolderModal = () => {
     const folder = currentBookmarkFolders.find((item) => item.id === assigningFolderId);
     const selectedCount = selectedFolderItemIds.length;
@@ -3604,7 +4008,6 @@ const PrivateTab = memo(({
         <ScrollView style={styles.folderList} contentContainerStyle={styles.folderListContent} showsVerticalScrollIndicator={false}>
           {currentBookmarkFolders.map((item) => {
             const active = item.id === activeFolderId;
-            const deleting = item.id === deletingFolderId;
             return (
               <View key={item.id} style={[styles.folderManageRow, active && styles.folderManageRowActive]}>
                 <View style={styles.folderManageMainRow}>
@@ -3626,30 +4029,29 @@ const PrivateTab = memo(({
                     >
                       <Text style={styles.folderMiniButtonText}>打开</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.folderMiniButton} activeOpacity={0.72} onPress={() => openAssignFolderModal(item)}>
-                      <Text style={styles.folderMiniButtonText}>添加</Text>
+                    <TouchableOpacity
+                      style={styles.folderIconButton}
+                      activeOpacity={0.72}
+                      accessibilityRole="button"
+                      accessibilityLabel={`向文件夹${item.name}添加内容`}
+                      onPress={() => openAssignFolderModal(item)}
+                    >
+                      <MaterialCommunityIcons name="file-plus-outline" size={17} color={colors.secondary} />
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.folderMiniButton} activeOpacity={0.72} onPress={() => openFolderEditModal('edit', item)}>
-                      <Text style={styles.folderMiniButtonText}>重命名</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={[styles.folderMiniButton, styles.folderMiniButtonDanger]} activeOpacity={0.72} onPress={() => requestDeleteFolder(item)}>
-                      <Text style={[styles.folderMiniButtonText, styles.folderMiniButtonDangerText]}>删除</Text>
+                    <TouchableOpacity
+                      style={styles.folderIconButton}
+                      activeOpacity={0.72}
+                      accessibilityRole="button"
+                      accessibilityLabel={`更多文件夹操作：${item.name}`}
+                      onPress={() => {
+                        closeFolderPanel();
+                        openFolderActionPanel(item);
+                      }}
+                    >
+                      <MaterialCommunityIcons name="dots-horizontal" size={18} color={colors.textSecondary} />
                     </TouchableOpacity>
                   </View>
                 </View>
-                {deleting ? (
-                  <View style={styles.folderDeleteConfirm}>
-                    <Text style={styles.folderDeleteText} numberOfLines={2}>
-                      删除“{item.name}”只会取消文件夹归档，不会删除其中资料。
-                    </Text>
-                    <TouchableOpacity style={styles.folderConfirmCancel} activeOpacity={0.72} onPress={() => setDeletingFolderId(null)}>
-                      <Text style={styles.folderConfirmCancelText}>取消</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.folderConfirmDelete} activeOpacity={0.78} onPress={() => confirmDeleteFolder(item)}>
-                      <Text style={styles.folderConfirmDeleteText}>确认删除</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : null}
               </View>
             );
           })}
@@ -4241,58 +4643,9 @@ const PrivateTab = memo(({
             </View>
           ) : null}
 
-          {renderFavoriteSyncStatus()}
-          {renderPrivateSyncStatus()}
-
           {renderPrivateOverview()}
-
-          <View style={styles.searchBarContainer}>
-            <MaterialCommunityIcons name="magnify" size={20} color={colors.textSecondary} style={styles.searchIconLeft} />
-            <TextInput
-              ref={searchInputRef}
-              style={styles.searchInput}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder="搜索我的资料、笔记、摘录..."
-              placeholderTextColor={colors.textTertiary}
-              returnKeyType="search"
-              clearButtonMode="while-editing"
-            />
-            {searchQuery.length > 0 ? (
-              <TouchableOpacity
-                style={styles.searchClearButton}
-                activeOpacity={0.72}
-                accessibilityRole="button"
-                accessibilityLabel="清空我的资料搜索"
-                onPress={() => setSearchQuery('')}
-              >
-                <MaterialCommunityIcons name="close-circle" size={18} color={colors.textTertiary} />
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
           {renderTaskInbox()}
-          {renderShareReviewQueue()}
-          {renderResumeStrip()}
-          {renderReviewReminders()}
-          {renderDownloadHistory()}
-          {renderActivityHistory()}
-          {renderLearningChecklist()}
-          {renderKnowledgeBoard()}
-
-          <TouchableOpacity
-            style={styles.privateAccountRow}
-            activeOpacity={0.74}
-            accessibilityRole="button"
-            accessibilityLabel="打开设置与账户"
-            onPress={() => setShowSettings(true)}
-          >
-            <MaterialCommunityIcons name="shield-account-outline" size={23} color={colors.textSecondary} />
-            <Text style={styles.privateAccountText}>设置与账户</Text>
-            <MaterialCommunityIcons name="chevron-right" size={22} color={colors.textSecondary} />
-          </TouchableOpacity>
-
-          <Text style={styles.versionText}>煤矿知识库 v1.0.0</Text>
+          {renderKnowledgeManagementSection()}
         </Animated.View>
         {renderDocumentModal()}
       </ScrollView>
@@ -4314,9 +4667,11 @@ const PrivateTab = memo(({
       />
       {renderBookmarkModal()}
       {renderMoveModal()}
+      {renderFolderActionModal()}
       {renderFolderModal()}
       {renderNoteModal()}
       {renderShareRequestModal()}
+      {renderActionInboxModal()}
       {renderAddDocumentModal()}
     </>
   );
@@ -4547,6 +4902,37 @@ const styles = StyleSheet.create({
     height: 28,
     backgroundColor: colors.borderSoft,
   },
+  privateManagementSection: {
+    marginTop: 10,
+  },
+  privateManagementHeader: {
+    minHeight: 42,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  privateManagementTitleBlock: {
+    flex: 1,
+    minWidth: 0,
+  },
+  privateManagementTitle: {
+    fontFamily: profileFontStack,
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: typography.fontWeight.black,
+    lineHeight: 24,
+  },
+  privateManagementMeta: {
+    marginTop: 2,
+    fontFamily: profileFontStack,
+    color: colors.textSecondary,
+    fontSize: typography.fontSize.caption,
+    fontWeight: typography.fontWeight.bold,
+    lineHeight: 18,
+  },
+  privateManagementSearch: {
+    marginBottom: 10,
+  },
   importFeedbackBanner: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -4647,6 +5033,9 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSoft,
     marginBottom: 10,
   },
+  taskInboxQuiet: {
+    backgroundColor: colors.surfaceSoft,
+  },
   taskInboxIcon: {
     width: 38,
     height: 38,
@@ -4655,6 +5044,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.successSoft,
     marginRight: 10,
+  },
+  taskInboxIconError: {
+    backgroundColor: colors.roseSoft,
   },
   taskInboxBody: {
     flex: 1,
@@ -4672,6 +5064,150 @@ const styles = StyleSheet.create({
     fontWeight: typography.fontWeight.bold,
     color: colors.textSecondary,
     marginTop: 3,
+  },
+  actionInboxSheet: {
+    maxHeight: '82%',
+  },
+  actionInboxHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 4,
+  },
+  actionInboxTitleBlock: {
+    flex: 1,
+    minWidth: 0,
+    paddingRight: 12,
+  },
+  actionInboxRoute: {
+    minHeight: 72,
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: borderRadius.card,
+    backgroundColor: colors.surfaceSoft,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    marginBottom: 12,
+  },
+  actionInboxRouteIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: borderRadius.button,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.successSoft,
+    marginRight: 10,
+  },
+  actionInboxRouteBody: {
+    flex: 1,
+    minWidth: 0,
+  },
+  actionInboxRouteTitle: {
+    fontFamily: profileFontStack,
+    fontSize: typography.fontSize.small,
+    fontWeight: typography.fontWeight.black,
+    color: colors.text,
+    lineHeight: 19,
+  },
+  actionInboxRouteText: {
+    fontFamily: profileFontStack,
+    fontSize: typography.fontSize.caption,
+    fontWeight: typography.fontWeight.bold,
+    color: colors.textSecondary,
+    lineHeight: 18,
+    marginTop: 2,
+  },
+  actionInboxRouteButton: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.secondary,
+    marginLeft: 10,
+  },
+  actionInboxRouteButtonText: {
+    fontFamily: profileFontStack,
+    fontSize: typography.fontSize.caption,
+    fontWeight: typography.fontWeight.black,
+    color: colors.white,
+  },
+  actionInboxGroup: {
+    borderRadius: borderRadius.card,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  actionInboxGroupHeader: {
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderSoft,
+  },
+  actionInboxGroupTitle: {
+    fontFamily: profileFontStack,
+    color: colors.text,
+    fontSize: typography.fontSize.small,
+    fontWeight: typography.fontWeight.black,
+  },
+  actionInboxRefresh: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceSoft,
+  },
+  actionInboxEmpty: {
+    minHeight: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+  },
+  actionInboxEmptyLarge: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 128,
+    borderRadius: borderRadius.card,
+    backgroundColor: colors.surfaceSoft,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    padding: 18,
+  },
+  actionInboxEmptyTitle: {
+    fontFamily: profileFontStack,
+    fontSize: typography.fontSize.small,
+    fontWeight: typography.fontWeight.black,
+    color: colors.text,
+    marginTop: 8,
+  },
+  actionInboxEmptyText: {
+    flexShrink: 1,
+    fontFamily: profileFontStack,
+    fontSize: typography.fontSize.caption,
+    fontWeight: typography.fontWeight.bold,
+    color: colors.textSecondary,
+    lineHeight: 18,
+    marginLeft: 6,
+  },
+  actionInboxEmptyTextCentered: {
+    marginLeft: 0,
+    marginTop: 4,
+    textAlign: 'center',
+  },
+  actionInboxMoreText: {
+    fontFamily: profileFontStack,
+    fontSize: typography.fontSize.caption,
+    fontWeight: typography.fontWeight.bold,
+    color: colors.textSecondary,
+    lineHeight: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: colors.surfaceSoft,
   },
   shareReviewQueue: {
     borderRadius: borderRadius.card,
@@ -5699,6 +6235,51 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.borderSoft,
   },
+  knowledgeSectionHeader: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderSoft,
+    backgroundColor: colors.surface,
+    paddingVertical: 8,
+  },
+  knowledgeSectionTitleBlock: {
+    flex: 1,
+    minWidth: 0,
+  },
+  knowledgeSectionTitle: {
+    fontFamily: profileFontStack,
+    color: colors.text,
+    fontSize: typography.fontSize.small,
+    fontWeight: typography.fontWeight.black,
+  },
+  knowledgeSectionMeta: {
+    marginTop: 2,
+    fontFamily: profileFontStack,
+    color: colors.textSecondary,
+    fontSize: 11,
+    fontWeight: typography.fontWeight.bold,
+  },
+  emptyCreateFolderButton: {
+    minHeight: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    borderRadius: borderRadius.input,
+    backgroundColor: colors.successSoft,
+    borderWidth: 1,
+    borderColor: `${colors.secondary}22`,
+    paddingHorizontal: 12,
+    marginTop: 12,
+  },
+  emptyCreateFolderText: {
+    fontFamily: profileFontStack,
+    color: colors.secondary,
+    fontSize: 11,
+    fontWeight: typography.fontWeight.black,
+  },
   knowledgeFolderRow: {
     minHeight: 88,
     flexDirection: 'row',
@@ -5718,6 +6299,22 @@ const styles = StyleSheet.create({
     backgroundColor: colors.successSoft,
     borderWidth: 1,
     borderColor: `${colors.secondary}22`,
+  },
+  knowledgeFolderTail: {
+    minHeight: 58,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginLeft: 8,
+  },
+  knowledgeFolderMore: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceSoft,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
   },
   knowledgeFolderBackRow: {
     minHeight: 42,
@@ -6159,6 +6756,90 @@ const styles = StyleSheet.create({
     fontSize: typography.fontSize.caption,
     fontWeight: typography.fontWeight.bold,
   },
+  folderActionSheet: {
+    paddingBottom: spacing.md,
+  },
+  folderActionHeader: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderSoft,
+  },
+  folderActionIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: borderRadius.button,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.successSoft,
+    borderWidth: 1,
+    borderColor: `${colors.secondary}22`,
+  },
+  folderActionTitleBlock: {
+    flex: 1,
+    minWidth: 0,
+  },
+  folderActionTitle: {
+    fontFamily: profileFontStack,
+    color: colors.text,
+    fontSize: typography.fontSize.body,
+    fontWeight: typography.fontWeight.black,
+  },
+  folderActionCaption: {
+    marginTop: 3,
+    fontFamily: profileFontStack,
+    color: colors.textSecondary,
+    fontSize: typography.fontSize.caption,
+    fontWeight: typography.fontWeight.bold,
+  },
+  folderActionList: {
+    paddingTop: 4,
+  },
+  folderActionRow: {
+    minHeight: 62,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderSoft,
+  },
+  folderActionRowIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: borderRadius.input,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceSoft,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+  },
+  folderActionRowIconDanger: {
+    backgroundColor: colors.roseSoft,
+    borderColor: `${colors.rose}22`,
+  },
+  folderActionRowBody: {
+    flex: 1,
+    minWidth: 0,
+    marginHorizontal: 10,
+  },
+  folderActionRowTitle: {
+    fontFamily: profileFontStack,
+    color: colors.text,
+    fontSize: typography.fontSize.small,
+    fontWeight: typography.fontWeight.black,
+  },
+  folderActionRowTitleDanger: {
+    color: colors.rose,
+  },
+  folderActionRowCaption: {
+    marginTop: 3,
+    fontFamily: profileFontStack,
+    color: colors.textSecondary,
+    fontSize: typography.fontSize.caption,
+    fontWeight: typography.fontWeight.bold,
+  },
   folderSheet: {
     maxHeight: '84%',
     paddingBottom: 0,
@@ -6271,9 +6952,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    flexWrap: 'wrap',
     gap: 5,
-    maxWidth: 178,
+    maxWidth: 118,
   },
   folderMiniButton: {
     minHeight: 30,

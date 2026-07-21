@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -25,6 +27,7 @@ import {
   FileAPI,
   getAuthToken,
   isApiConfigured,
+  KnowledgePointAPI,
 } from '../services/api';
 import {
   favoriteSectionFileToPrivateKnowledge,
@@ -65,6 +68,56 @@ const getFileTypeBadge = (fileName) => {
 
 const sanitizeFileName = (value) => String(value || '资料').replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
 const canUseRemoteFiles = () => isApiConfigured() && Boolean(getAuthToken());
+const parseLooseTags = (value) => String(value || '')
+  .split(/[，,、\s]+/)
+  .map((item) => item.trim())
+  .filter(Boolean);
+const normalizeSearchText = (value) => String(value || '').trim().toLowerCase();
+
+const fileFilterOptions = [
+  { id: 'all', label: '全部', icon: 'folder-outline' },
+  { id: 'favorite', label: '已收藏', icon: 'star-outline' },
+  { id: 'document', label: '文档', icon: 'file-document-outline' },
+  { id: 'sheet', label: '表格', icon: 'file-excel-outline' },
+  { id: 'image', label: '图片', icon: 'file-image-outline' },
+  { id: 'media', label: '音视频', icon: 'file-video-outline' },
+  { id: 'archive', label: '压缩包', icon: 'folder-zip-outline' },
+  { id: 'remote', label: '后端文件', icon: 'cloud-outline' },
+  { id: 'local', label: '本地文件', icon: 'cellphone-link' },
+];
+
+const getFileFilterKind = (file) => {
+  const ext = getFileExtension(file?.name);
+  const mime = String(file?.mimeType || file?.type || '').toLowerCase();
+  if (mime.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic'].includes(ext)) return 'image';
+  if (mime.startsWith('video/') || mime.startsWith('audio/') || ['mp4', 'mov', 'avi', 'mp3', 'wav', 'm4a'].includes(ext)) return 'media';
+  if (['xls', 'xlsx', 'csv'].includes(ext)) return 'sheet';
+  if (['zip', 'rar', '7z'].includes(ext)) return 'archive';
+  return 'document';
+};
+
+const fileMatchesFilter = (file, filterId) => {
+  if (filterId === 'all') return true;
+  if (filterId === 'favorite') return Boolean(file?.isFavorited);
+  if (filterId === 'remote') return Boolean(file?.remote);
+  if (filterId === 'local') return !file?.remote;
+  return getFileFilterKind(file) === filterId;
+};
+
+const fileMatchesSearch = (file, query) => {
+  const normalized = normalizeSearchText(query);
+  if (!normalized) return true;
+  return [
+    file?.name,
+    file?.description,
+    file?.type,
+    file?.mimeType,
+    file?.extension,
+    file?.uploadDate,
+    file?.date,
+    ...(Array.isArray(file?.tags) ? file.tags : []),
+  ].some((value) => normalizeSearchText(value).includes(normalized));
+};
 
 const normalizeApiFile = (file) => ({
   ...file,
@@ -407,6 +460,20 @@ const KnowledgePointDetailPage = ({
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [mobileViewerVisible, setMobileViewerVisible] = useState(false);
   const [mobileViewerFile, setMobileViewerFile] = useState(null);
+  const [showMoveFilesModal, setShowMoveFilesModal] = useState(false);
+  const [moveFileIds, setMoveFileIds] = useState([]);
+  const [moveTargetPointId, setMoveTargetPointId] = useState('');
+  const [remoteMoveTargets, setRemoteMoveTargets] = useState([]);
+  const [moveTargetsLoading, setMoveTargetsLoading] = useState(false);
+  const [moveTargetsError, setMoveTargetsError] = useState('');
+  const [fileActionTarget, setFileActionTarget] = useState(null);
+  const [fileEditTarget, setFileEditTarget] = useState(null);
+  const [fileEditName, setFileEditName] = useState('');
+  const [fileEditDesc, setFileEditDesc] = useState('');
+  const [fileEditTags, setFileEditTags] = useState('');
+  const [fileSearchQuery, setFileSearchQuery] = useState('');
+  const [fileFilter, setFileFilter] = useState('all');
+  const [showFileFilters, setShowFileFilters] = useState(false);
 
   // Derive point data
   const point = useMemo(() => {
@@ -437,7 +504,79 @@ const KnowledgePointDetailPage = ({
   const canDeleteFiles = fileCapabilities?.canDelete ?? isUserSection;
   const canUploadVersions = fileCapabilities?.canUploadVersion ?? canEditFiles;
   const canEditGroup = fileCapabilities?.canEditGroup ?? isUserSection;
-  const canSelectFiles = canDeleteFiles;
+  const sectionKnowledgePoints = useMemo(
+    () => Array.isArray(sectionInfo?.knowledgePoints) ? sectionInfo.knowledgePoints : [],
+    [sectionInfo?.knowledgePoints]
+  );
+  const moveTargetPoints = useMemo(() => {
+    const byId = new Map();
+    [...sectionKnowledgePoints, ...remoteMoveTargets].forEach((item) => {
+      if (!item?.id || String(item.id) === String(point?.id)) return;
+      const itemId = String(item.id);
+      if (!byId.has(itemId)) {
+        byId.set(itemId, {
+          ...item,
+          id: itemId,
+          files: Array.isArray(item.files) ? item.files : [],
+        });
+      }
+    });
+    return Array.from(byId.values());
+  }, [point?.id, remoteMoveTargets, sectionKnowledgePoints]);
+  const canMoveFiles = canEditFiles || canUploadFiles || canEditGroup;
+  const canSelectFiles = canDeleteFiles || canMoveFiles;
+
+  const loadMoveTargets = useCallback(async () => {
+    if (!point?.id || !canUseRemoteFiles()) return [];
+    const professionName = sectionInfo?.profession?.name || point.profession || knowledgePoint?.profession || '';
+    const departmentName = sectionInfo?.department || point.department || knowledgePoint?.department || knowledgePoint?.section || '';
+    const params = { limit: 200, sortBy: 'name', sortOrder: 'asc' };
+    if (professionName) params.professionId = professionName;
+    if (departmentName) params.departmentId = departmentName;
+
+    setMoveTargetsLoading(true);
+    setMoveTargetsError('');
+    try {
+      const data = await KnowledgePointAPI.getKnowledgePoints(params);
+      const targets = Array.isArray(data?.knowledgePoints)
+        ? data.knowledgePoints.filter((item) => String(item.id) !== String(point.id))
+        : [];
+      setRemoteMoveTargets(targets);
+      return targets;
+    } catch (error) {
+      const message = error?.message || '目标文件夹读取失败';
+      setMoveTargetsError(message);
+      return [];
+    } finally {
+      setMoveTargetsLoading(false);
+    }
+  }, [
+    knowledgePoint?.department,
+    knowledgePoint?.profession,
+    knowledgePoint?.section,
+    point?.department,
+    point?.id,
+    point?.profession,
+    sectionInfo?.department,
+    sectionInfo?.profession?.name,
+  ]);
+
+  useEffect(() => {
+    setRemoteMoveTargets([]);
+    setMoveTargetsError('');
+    setMoveTargetPointId('');
+  }, [point?.id]);
+
+  useEffect(() => {
+    if (!visible || !canMoveFiles || sectionKnowledgePoints.length > 1 || !canUseRemoteFiles()) return;
+    loadMoveTargets();
+  }, [canMoveFiles, loadMoveTargets, sectionKnowledgePoints.length, visible]);
+
+  useEffect(() => {
+    if (showMoveFilesModal && !moveTargetPointId && moveTargetPoints.length > 0) {
+      setMoveTargetPointId(String(moveTargetPoints[0].id));
+    }
+  }, [moveTargetPointId, moveTargetPoints, showMoveFilesModal]);
 
   const reloadFiles = useCallback(async () => {
     if (!knowledgePoint?.id || !visible) return;
@@ -595,6 +734,9 @@ const KnowledgePointDetailPage = ({
       setSelectedFiles([]); setViewedFile(null); setLocalPoint(null);
       setFileVersions([]); setPreviewState({ status: 'idle', fileId: null, url: null, kind: 'summary' });
       setMobileViewerVisible(false); setMobileViewerFile(null);
+      setShowMoveFilesModal(false); setMoveFileIds([]); setMoveTargetPointId('');
+      setFileActionTarget(null); setFileEditTarget(null);
+      setFileSearchQuery(''); setFileFilter('all'); setShowFileFilters(false);
     }
   }, [visible]);
 
@@ -626,6 +768,20 @@ const KnowledgePointDetailPage = ({
 
   const files = point.files || [];
   const fileCount = files.length;
+  const activeFileFilter = fileFilterOptions.find((item) => item.id === fileFilter) || fileFilterOptions[0];
+  const filteredFiles = files.filter((file) => (
+    fileMatchesFilter(file, fileFilter) && fileMatchesSearch(file, fileSearchQuery)
+  ));
+  const filteredFileCount = filteredFiles.length;
+  const isFilteringFiles = Boolean(fileSearchQuery.trim()) || fileFilter !== 'all';
+  const allFileIds = filteredFiles.map((file, index) => String(file.id || index));
+  const allFilesSelected = filteredFileCount > 0 && allFileIds.every((id) => selectedFiles.includes(id));
+
+  const getFilterCount = (filterId) => files.filter((file) => fileMatchesFilter(file, filterId)).length;
+  const resetFileSearchFilters = () => {
+    setFileSearchQuery('');
+    setFileFilter('all');
+  };
 
   const showNotice = (tone, message) => { setNotice({ tone, message }); setTimeout(() => setNotice(null), 3600); };
   const showFavoriteResult = (result, targetLabel = '资料') => {
@@ -785,44 +941,90 @@ const KnowledgePointDetailPage = ({
     else { Alert.alert('确认删除', `删除"${file.name}"？`, [{ text: '取消', style: 'cancel' }, { text: '删除', style: 'destructive', onPress: perform }]); }
   };
 
-  const handleRenameFile = async (file) => {
-    if (!canEditFiles) { Alert.alert('权限不足', '当前账号没有编辑本科室文件的权限'); return; }
-    const renameTo = async (newName) => {
-      const safeName = String(newName || '').trim();
-      if (!safeName) return;
-      try {
-        setBusyAction('rename');
-        let renamedFile = { ...file, name: safeName };
-        if (file.remote && canUseRemoteFiles()) {
-          const data = await FileAPI.updateFile(file.id, {
-            name: safeName,
-            description: file.description || '',
-            tags: file.tags || [],
-            visibility: file.visibility || 'department',
-          });
-          renamedFile = normalizeApiFile(data.file);
-        }
-        const updated = files.map((f) => String(f.id) === String(file.id) ? { ...f, ...renamedFile } : f);
-        setLocalPoint((prev) => ({ ...(prev || point), files: updated, fileCount: updated.length }));
-        onUpdateKnowledgePoint?.({ ...point, files: updated, fileCount: updated.length });
-        if (knowledgePoint?.id && !file.remote) await StorageManager.saveFilesForKnowledgePoint(knowledgePoint.id, updated);
-        if (viewedFile && String(viewedFile.id) === String(file.id)) {
-          setViewedFile({ ...viewedFile, ...renamedFile });
-        }
-        showNotice('success', '文件名已更新');
-      } catch (error) {
-        showNotice('error', error?.message || '重命名失败');
-      } finally {
-        setBusyAction(null);
+  const openFileActions = (file) => {
+    setFileActionTarget(file);
+  };
+
+  const closeFileActions = () => {
+    setFileActionTarget(null);
+  };
+
+  const openFileEdit = (file) => {
+    if (!canEditFiles) {
+      Alert.alert('权限不足', '当前账号没有编辑本科室文件的权限');
+      return;
+    }
+    setFileActionTarget(null);
+    setFileEditTarget(file);
+    setFileEditName(file?.name || '');
+    setFileEditDesc(file?.description || '');
+    setFileEditTags(Array.isArray(file?.tags) ? file.tags.join('，') : String(file?.tags || ''));
+  };
+
+  const closeFileEdit = () => {
+    if (busyAction) return;
+    Keyboard.dismiss();
+    setFileEditTarget(null);
+  };
+
+  const applyUpdatedFile = async (sourceFile, nextFile) => {
+    const updated = files.map((file) => (
+      String(file.id) === String(sourceFile.id) ? { ...file, ...nextFile } : file
+    ));
+    setLocalPoint((prev) => ({ ...(prev || point), files: updated, fileCount: updated.length }));
+    onUpdateKnowledgePoint?.({ ...point, files: updated, fileCount: updated.length });
+    if (knowledgePoint?.id && !sourceFile.remote) {
+      await StorageManager.saveFilesForKnowledgePoint(knowledgePoint.id, updated);
+    }
+    setViewedFile((current) => (
+      current && String(current.id) === String(sourceFile.id) ? { ...current, ...nextFile } : current
+    ));
+    setMobileViewerFile((current) => (
+      current && String(current.id) === String(sourceFile.id) ? { ...current, ...nextFile } : current
+    ));
+  };
+
+  const saveFileEdit = async () => {
+    if (!fileEditTarget || busyAction) return;
+    const safeName = String(fileEditName || '').trim();
+    if (!safeName) {
+      showNotice('error', '文件名不能为空');
+      return;
+    }
+    const description = String(fileEditDesc || '').trim();
+    const tags = parseLooseTags(fileEditTags);
+    Keyboard.dismiss();
+
+    try {
+      setBusyAction('fileEdit');
+      let nextFile = {
+        ...fileEditTarget,
+        name: safeName,
+        description,
+        tags,
+        updatedAt: new Date().toISOString(),
+      };
+      if (fileEditTarget.remote && canUseRemoteFiles()) {
+        const data = await FileAPI.updateFile(fileEditTarget.id, {
+          name: safeName,
+          description,
+          tags,
+          visibility: fileEditTarget.visibility || point.visibility || 'department',
+        });
+        nextFile = {
+          ...nextFile,
+          ...normalizeApiFile(data.file),
+          description: data.file?.description ?? description,
+          tags: Array.isArray(data.file?.tags) ? data.file.tags : tags,
+        };
       }
-    };
-    if (Platform.OS === 'web') {
-      const newName = window.prompt('重命名文件', file.name);
-      await renameTo(newName);
-    } else {
-      Alert.prompt('重命名文件', '请输入新文件名：', [{ text: '取消', style: 'cancel' }, { text: '确定', onPress: async (newName) => {
-        await renameTo(newName);
-      }}], 'plain-text', file.name);
+      await applyUpdatedFile(fileEditTarget, nextFile);
+      setFileEditTarget(null);
+      showNotice('success', '文件信息已更新');
+    } catch (error) {
+      showNotice('error', error?.message || '文件信息保存失败');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -862,6 +1064,11 @@ const KnowledgePointDetailPage = ({
 
   const toggleSelect = (fileId) => {
     setSelectedFiles((prev) => prev.includes(fileId) ? prev.filter((id) => id !== fileId) : [...prev, fileId]);
+  };
+
+  const toggleSelectAllFiles = () => {
+    if (!canSelectFiles || fileCount === 0) return;
+    setSelectedFiles(allFilesSelected ? [] : allFileIds);
   };
 
   const batchDelete = async () => {
@@ -914,6 +1121,117 @@ const KnowledgePointDetailPage = ({
         showNotice('success', `已下载 ${successCount} 个文件`);
       }
     } finally { setBusyAction(null); }
+  };
+
+  const openMoveFiles = (targetFiles = null) => {
+    if (!canMoveFiles) {
+      showNotice('error', '当前账号没有整理文件权限');
+      return;
+    }
+    const ids = Array.isArray(targetFiles) && targetFiles.length > 0
+      ? targetFiles.map((file) => String(file.id))
+      : selectedFiles;
+    if (!ids.length) {
+      showNotice('error', '请先选择要移动的文件');
+      return;
+    }
+    setShowMore(false);
+    setMoveFileIds(ids);
+    setMoveTargetPointId(String(moveTargetPoints[0]?.id || ''));
+    setShowMoveFilesModal(true);
+    if (moveTargetPoints.length === 0 && canUseRemoteFiles()) {
+      loadMoveTargets();
+    }
+  };
+
+  const moveFilesToTarget = async () => {
+    if (!canMoveFiles || !moveFileIds.length || !moveTargetPointId || busyAction || moveTargetsLoading) return;
+    const targetPoint = moveTargetPoints.find((item) => String(item.id) === String(moveTargetPointId));
+    if (!targetPoint) {
+      showNotice('error', '请选择要移动到的文件夹');
+      return;
+    }
+
+    const movingFiles = files.filter((file) => moveFileIds.includes(String(file.id)));
+    if (!movingFiles.length) {
+      showNotice('error', '没有可移动的文件');
+      return;
+    }
+    const remoteMovingFiles = movingFiles.filter((file) => file.remote);
+    const localMovingFiles = movingFiles.filter((file) => !file.remote);
+    if (remoteMovingFiles.length > 0 && !canUseRemoteFiles()) {
+      showNotice('error', '后端未连接，远端文件暂不能移动');
+      return;
+    }
+
+    try {
+      setBusyAction('move');
+      const movedAt = new Date().toISOString();
+      const remainingFiles = files.filter((file) => !moveFileIds.includes(String(file.id)));
+      const movedRemoteFiles = [];
+      for (const remoteFile of remoteMovingFiles) {
+        const result = await FileAPI.moveFile(remoteFile.id, targetPoint.id);
+        if (result?.file) movedRemoteFiles.push(normalizeApiFile(result.file));
+      }
+      const storedTargetFiles = targetPoint.remote
+        ? []
+        : await StorageManager.getFilesForKnowledgePoint(targetPoint.id);
+      const baseTargetFiles = storedTargetFiles.length > 0
+        ? storedTargetFiles
+        : (Array.isArray(targetPoint.files) ? targetPoint.files : []);
+      const targetIds = new Set(baseTargetFiles.map((file) => String(file.id)));
+      const movedFiles = localMovingFiles.map((file, index) => {
+        const nextFile = { ...file, movedAt, movedFromPointId: point.id, movedFromPointName: point.name };
+        if (targetIds.has(String(nextFile.id))) {
+          return { ...nextFile, id: `${point.id}-${nextFile.id}-moved-${Date.now()}-${index}` };
+        }
+        return nextFile;
+      }).concat(movedRemoteFiles);
+      const movedIdSet = new Set(movedFiles.map((file) => String(file.id)));
+      const targetFiles = [
+        ...movedFiles,
+        ...baseTargetFiles.filter((file) => !movedIdSet.has(String(file.id))),
+      ];
+      const nextSourcePoint = { ...point, files: remainingFiles, fileCount: remainingFiles.length, updatedAt: movedAt };
+      const nextTargetPoint = { ...targetPoint, files: targetFiles, fileCount: targetFiles.length, updatedAt: movedAt };
+
+      setLocalPoint((prev) => ({ ...(prev || point), files: remainingFiles, fileCount: remainingFiles.length, updatedAt: movedAt }));
+      if (typeof sectionInfo?.updateKnowledgePoints === 'function') {
+        sectionInfo.updateKnowledgePoints((prev) => prev.map((item) => {
+          if (String(item.id) === String(point.id)) return { ...item, ...nextSourcePoint };
+          if (String(item.id) === String(targetPoint.id)) return { ...item, ...nextTargetPoint };
+          return item;
+        }));
+      } else {
+        onUpdateKnowledgePoint?.(nextSourcePoint);
+      }
+      setRemoteMoveTargets((prev) => prev.map((item) => (
+        String(item.id) === String(targetPoint.id) ? { ...item, ...nextTargetPoint } : item
+      )));
+
+      if (!point.remote) await StorageManager.saveFilesForKnowledgePoint(point.id, remainingFiles);
+      if (!targetPoint.remote) await StorageManager.saveFilesForKnowledgePoint(targetPoint.id, targetFiles);
+
+      setViewedFile((current) => (
+        current && moveFileIds.includes(String(current.id)) ? (remainingFiles[0] || null) : current
+      ));
+      setMobileViewerFile((current) => (
+        current && moveFileIds.includes(String(current.id)) ? null : current
+      ));
+      setMobileViewerVisible((currentVisible) => (
+        mobileViewerFile && moveFileIds.includes(String(mobileViewerFile.id)) ? false : currentVisible
+      ));
+      setSelectedFiles([]);
+      setMoveFileIds([]);
+      setMoveTargetPointId('');
+      setShowMoveFilesModal(false);
+      setFileActionTarget(null);
+      showNotice('success', `已移动 ${movingFiles.length} 个文件到「${targetPoint.name}」`);
+    } catch (error) {
+      showNotice('error', error?.message || '移动失败');
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   // ---- Edit Info ----
@@ -1077,16 +1395,74 @@ const KnowledgePointDetailPage = ({
         {isCompact ? (
           // Mobile: file list full-width, tap to open fullscreen viewer
           <View style={s.workspaceMobile}>
+            <View style={s.mobileFileToolbar}>
+              <View style={s.mobileFileToolbarCopy}>
+                <Text style={s.filePanelTitle}>文件清单</Text>
+                <Text style={s.filePanelCount}>{isFilteringFiles ? `${filteredFileCount}/${fileCount} 个` : `${fileCount} 个`}</Text>
+              </View>
+              {canSelectFiles && filteredFileCount > 0 && (
+                <TouchableOpacity style={s.filePanelToolBtn} onPress={toggleSelectAllFiles} disabled={!!busyAction} activeOpacity={0.76}>
+                  <Text style={s.filePanelToolText}>{allFilesSelected ? '取消全选' : '全选'}</Text>
+                </TouchableOpacity>
+              )}
+              {canMoveFiles && filteredFileCount > 0 && (
+                <TouchableOpacity
+                  style={[s.filePanelToolBtn, s.filePanelMoveBtn, selectedFiles.length > 0 && s.filePanelMoveBtnActive]}
+                  onPress={() => openMoveFiles()}
+                  disabled={!!busyAction}
+                  activeOpacity={0.76}
+                >
+                  <MaterialCommunityIcons name="folder-move-outline" size={15} color={selectedFiles.length > 0 ? colors.white : colors.primary} />
+                  <Text style={[s.filePanelToolText, selectedFiles.length > 0 && s.filePanelMoveTextActive]}>整理文件</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            <View style={s.fileSearchWrap}>
+              <View style={s.fileSearchRow}>
+                <View style={s.fileSearchBox}>
+                  <MaterialCommunityIcons name="magnify" size={18} color={colors.textSecondary} />
+                  <TextInput
+                    style={s.fileSearchInput}
+                    value={fileSearchQuery}
+                    onChangeText={setFileSearchQuery}
+                    placeholder="搜索当前文件夹内文件"
+                    placeholderTextColor={colors.textSecondary}
+                    returnKeyType="search"
+                  />
+                  {!!fileSearchQuery && (
+                    <TouchableOpacity style={s.fileSearchClear} onPress={() => setFileSearchQuery('')} activeOpacity={0.72}>
+                      <MaterialCommunityIcons name="close" size={16} color={colors.textSecondary} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+                <TouchableOpacity
+                  style={[s.fileFilterBtn, fileFilter !== 'all' && s.fileFilterBtnActive]}
+                  onPress={() => setShowFileFilters(true)}
+                  activeOpacity={0.76}
+                >
+                  <MaterialCommunityIcons name="filter-variant" size={17} color={fileFilter !== 'all' ? colors.white : colors.primary} />
+                  <Text style={[s.fileFilterBtnText, fileFilter !== 'all' && s.fileFilterBtnTextActive]}>筛选</Text>
+                </TouchableOpacity>
+              </View>
+              {isFilteringFiles && (
+                <View style={s.fileFilterSummary}>
+                  <Text style={s.fileFilterSummaryText} numberOfLines={1}>显示 {filteredFileCount} / {fileCount} 个 · {activeFileFilter.label}</Text>
+                  <TouchableOpacity onPress={resetFileSearchFilters} activeOpacity={0.7}>
+                    <Text style={s.fileFilterResetText}>清空</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
             {renderFileLoadStatus()}
             {filesLoading && fileCount === 0 ? (
               renderFilesLoading()
-            ) : fileCount > 0 ? (
+            ) : filteredFileCount > 0 ? (
               <ScrollView style={s.fileListMobile} showsVerticalScrollIndicator={false}>
-                {files.map((file, index) => {
+                {filteredFiles.map((file, index) => {
                   const fileId = String(file.id || index);
                   const isSelected = selectedFiles.includes(fileId);
                   return (
-                    <View key={fileId} style={[s.fileItemMobile, index === fileCount - 1 && s.fileItemLast]}>
+                    <View key={fileId} style={[s.fileItemMobile, index === filteredFileCount - 1 && s.fileItemLast]}>
                       {canSelectFiles && (
                         <TouchableOpacity style={[s.checkbox, isSelected && s.checkboxChecked]} onPress={() => toggleSelect(fileId)} activeOpacity={0.7}>
                           {isSelected && <MaterialCommunityIcons name="check" size={14} color={colors.white} />}
@@ -1105,15 +1481,23 @@ const KnowledgePointDetailPage = ({
 	                      <TouchableOpacity style={[s.fileFavoriteBtn, file.isFavorited && s.fileFavoriteBtnActive]} onPress={() => handleFavoriteFile(file)} activeOpacity={0.72}>
 	                        <MaterialCommunityIcons name={file.isFavorited ? 'star' : 'star-plus-outline'} size={18} color={colors.warningText} />
 	                      </TouchableOpacity>
+                        <TouchableOpacity style={s.fileActionBtn} onPress={() => openFileActions(file)} disabled={!!busyAction} activeOpacity={0.72}>
+                          <MaterialCommunityIcons name="dots-horizontal" size={20} color={colors.textSecondary} />
+                        </TouchableOpacity>
 	                    </View>
                   );
                 })}
               </ScrollView>
             ) : (
               <View style={s.emptyState}>
-                <MaterialCommunityIcons name="folder-open-outline" size={48} color={colors.border} />
-                <Text style={s.emptyText}>暂无文件</Text>
-                <Text style={s.emptySubtext}>{canUploadFiles ? '点击右上角上传按钮添加文件' : '该资料暂未上传文件'}</Text>
+                <MaterialCommunityIcons name={fileCount === 0 ? 'folder-open-outline' : 'file-search-outline'} size={48} color={colors.border} />
+                <Text style={s.emptyText}>{fileCount === 0 ? '暂无文件' : '没有找到匹配文件'}</Text>
+                <Text style={s.emptySubtext}>{fileCount === 0 ? (canUploadFiles ? '使用上方“上传”按钮添加文件' : '该资料暂未上传文件') : '试试清空搜索或调整筛选条件'}</Text>
+                {fileCount > 0 && isFilteringFiles && (
+                  <TouchableOpacity style={s.emptyActionBtn} onPress={resetFileSearchFilters} activeOpacity={0.78}>
+                    <Text style={s.emptyActionText}>清空条件</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             )}
           </View>
@@ -1123,20 +1507,76 @@ const KnowledgePointDetailPage = ({
             {/* File list panel */}
             <View style={s.filePanel}>
               <View style={s.filePanelHead}>
-                <Text style={s.filePanelTitle}>文件清单</Text>
-                <Text style={s.filePanelCount}>{fileCount} 个</Text>
+                <View style={s.filePanelHeadCopy}>
+                  <Text style={s.filePanelTitle}>文件清单</Text>
+                  <Text style={s.filePanelCount}>{isFilteringFiles ? `${filteredFileCount}/${fileCount} 个` : `${fileCount} 个`}</Text>
+                </View>
+                <View style={s.filePanelTools}>
+                  {canSelectFiles && filteredFileCount > 0 && (
+                    <TouchableOpacity style={s.filePanelToolBtn} onPress={toggleSelectAllFiles} disabled={!!busyAction} activeOpacity={0.76}>
+                      <Text style={s.filePanelToolText}>{allFilesSelected ? '取消全选' : '全选'}</Text>
+                    </TouchableOpacity>
+                  )}
+                  {canMoveFiles && filteredFileCount > 0 && (
+                    <TouchableOpacity
+                      style={[s.filePanelToolBtn, s.filePanelMoveBtn, selectedFiles.length > 0 && s.filePanelMoveBtnActive]}
+                      onPress={() => openMoveFiles()}
+                      disabled={!!busyAction}
+                      activeOpacity={0.76}
+                    >
+                      <MaterialCommunityIcons name="folder-move-outline" size={15} color={selectedFiles.length > 0 ? colors.white : colors.primary} />
+                      <Text style={[s.filePanelToolText, selectedFiles.length > 0 && s.filePanelMoveTextActive]}>整理</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+              <View style={s.fileSearchWrap}>
+                <View style={s.fileSearchRow}>
+                  <View style={s.fileSearchBox}>
+                    <MaterialCommunityIcons name="magnify" size={18} color={colors.textSecondary} />
+                    <TextInput
+                      style={s.fileSearchInput}
+                      value={fileSearchQuery}
+                      onChangeText={setFileSearchQuery}
+                      placeholder="搜索当前文件夹内文件"
+                      placeholderTextColor={colors.textSecondary}
+                      returnKeyType="search"
+                    />
+                    {!!fileSearchQuery && (
+                      <TouchableOpacity style={s.fileSearchClear} onPress={() => setFileSearchQuery('')} activeOpacity={0.72}>
+                        <MaterialCommunityIcons name="close" size={16} color={colors.textSecondary} />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  <TouchableOpacity
+                    style={[s.fileFilterBtn, fileFilter !== 'all' && s.fileFilterBtnActive]}
+                    onPress={() => setShowFileFilters(true)}
+                    activeOpacity={0.76}
+                  >
+                    <MaterialCommunityIcons name="filter-variant" size={17} color={fileFilter !== 'all' ? colors.white : colors.primary} />
+                    <Text style={[s.fileFilterBtnText, fileFilter !== 'all' && s.fileFilterBtnTextActive]}>筛选</Text>
+                  </TouchableOpacity>
+                </View>
+                {isFilteringFiles && (
+                  <View style={s.fileFilterSummary}>
+                    <Text style={s.fileFilterSummaryText} numberOfLines={1}>显示 {filteredFileCount} / {fileCount} 个 · {activeFileFilter.label}</Text>
+                    <TouchableOpacity onPress={resetFileSearchFilters} activeOpacity={0.7}>
+                      <Text style={s.fileFilterResetText}>清空</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
               {renderFileLoadStatus()}
               {filesLoading && fileCount === 0 ? (
                 renderFilesLoading()
-              ) : fileCount > 0 ? (
+              ) : filteredFileCount > 0 ? (
                 <ScrollView style={s.filePanelList} showsVerticalScrollIndicator={false}>
-                  {files.map((file, index) => {
+                  {filteredFiles.map((file, index) => {
                     const fileId = String(file.id || index);
                     const isSelected = selectedFiles.includes(fileId);
                     const isViewed = viewedFile && String(viewedFile.id) === fileId;
                     return (
-                      <View key={fileId} style={[s.fileItemDesktop, isViewed && s.fileItemActive, index === fileCount - 1 && s.fileItemLast]}>
+                      <View key={fileId} style={[s.fileItemDesktop, isViewed && s.fileItemActive, index === filteredFileCount - 1 && s.fileItemLast]}>
                         {canSelectFiles && (
                           <TouchableOpacity style={[s.checkbox, isSelected && s.checkboxChecked]} onPress={() => toggleSelect(fileId)} activeOpacity={0.7}>
                           {isSelected && <MaterialCommunityIcons name="check" size={13} color={colors.white} />}
@@ -1155,23 +1595,9 @@ const KnowledgePointDetailPage = ({
 	                          <TouchableOpacity style={[s.fileActionBtn, s.fileFavoriteBtn, file.isFavorited && s.fileFavoriteBtnActive]} onPress={() => handleFavoriteFile(file)} disabled={!!busyAction} activeOpacity={0.7}>
 	                            <MaterialCommunityIcons name={file.isFavorited ? 'star' : 'star-plus-outline'} size={18} color={colors.warningText} />
 	                          </TouchableOpacity>
-	                          <TouchableOpacity style={s.fileActionBtn} onPress={() => { setViewedFile(file); handleDownloadFile(file); }} disabled={!!busyAction} activeOpacity={0.7}>
-	                            <MaterialCommunityIcons name="download-outline" size={18} color={colors.primary} />
-	                          </TouchableOpacity>
-                          {(canUploadVersions || canDeleteFiles) && (
-                            <>
-                              {file.remote && canUploadVersions && (
-                                <TouchableOpacity style={s.fileActionBtn} onPress={() => handleUploadNewVersion(file)} disabled={!!busyAction} activeOpacity={0.7}>
-                                  <MaterialCommunityIcons name="upload-outline" size={18} color={colors.primary} />
-                                </TouchableOpacity>
-                              )}
-                              {canDeleteFiles && (
-                                <TouchableOpacity style={[s.fileActionBtn, s.fileActionDanger]} onPress={() => handleDeleteFile(file)} disabled={!!busyAction} activeOpacity={0.7}>
-                                  <MaterialCommunityIcons name="trash-can-outline" size={18} color={colors.error} />
-                                </TouchableOpacity>
-                              )}
-                            </>
-                          )}
+                            <TouchableOpacity style={s.fileActionBtn} onPress={() => openFileActions(file)} disabled={!!busyAction} activeOpacity={0.7}>
+                              <MaterialCommunityIcons name="dots-horizontal" size={20} color={colors.textSecondary} />
+                            </TouchableOpacity>
                         </View>
                       </View>
                     );
@@ -1179,9 +1605,14 @@ const KnowledgePointDetailPage = ({
                 </ScrollView>
               ) : (
                 <View style={s.emptyState}>
-                  <MaterialCommunityIcons name="folder-open-outline" size={48} color={colors.border} />
-                  <Text style={s.emptyText}>暂无文件</Text>
-                  <Text style={s.emptySubtext}>{canUploadFiles ? '点击右上角上传按钮添加文件' : '该资料暂未上传文件'}</Text>
+                  <MaterialCommunityIcons name={fileCount === 0 ? 'folder-open-outline' : 'file-search-outline'} size={48} color={colors.border} />
+                  <Text style={s.emptyText}>{fileCount === 0 ? '暂无文件' : '没有找到匹配文件'}</Text>
+                  <Text style={s.emptySubtext}>{fileCount === 0 ? (canUploadFiles ? '使用上方“上传”按钮添加文件' : '该资料暂未上传文件') : '试试清空搜索或调整筛选条件'}</Text>
+                  {fileCount > 0 && isFilteringFiles && (
+                    <TouchableOpacity style={s.emptyActionBtn} onPress={resetFileSearchFilters} activeOpacity={0.78}>
+                      <Text style={s.emptyActionText}>清空条件</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               )}
             </View>
@@ -1218,12 +1649,278 @@ const KnowledgePointDetailPage = ({
             )}
             <Text style={s.batchBtnDlText}>{busyAction === 'download' ? '处理中' : '下载所选'}</Text>
           </TouchableOpacity>
+          {canMoveFiles && (
+            <TouchableOpacity style={s.batchBtnMove} onPress={() => openMoveFiles()} disabled={!!busyAction} activeOpacity={0.82}>
+              <MaterialCommunityIcons name="folder-move-outline" size={18} color={colors.primary} />
+              <Text style={s.batchBtnMoveText}>移动</Text>
+            </TouchableOpacity>
+          )}
           {canDeleteFiles && (
             <TouchableOpacity style={s.batchBtnDel} onPress={batchDelete}>
               <MaterialCommunityIcons name="trash-can-outline" size={18} color={colors.errorText} />
               <Text style={s.batchBtnDelText}>删除</Text>
             </TouchableOpacity>
           )}
+        </View>
+      )}
+
+      {showMoveFilesModal && (
+        <View style={[s.moveOverlay, isCompact && s.moveOverlayCompact]}>
+          <Pressable style={s.moreBackdrop} onPress={busyAction ? undefined : () => setShowMoveFilesModal(false)} />
+          <View style={[s.moveSheet, !isCompact && s.moveSheetWide, { paddingBottom: isCompact ? Math.max(insets.bottom, 16) : 16 }]}>
+            {isCompact && <View style={s.sheetHandle} />}
+            <View style={s.moveHead}>
+              <View style={s.moveTitleWrap}>
+                <Text style={s.moveTitle}>移动到文件夹</Text>
+                <Text style={s.moveCaption}>已选 {moveFileIds.length} 个文件 · 当前文件夹不会保留副本</Text>
+              </View>
+              <HeaderButton icon="close" label="关闭" onPress={() => setShowMoveFilesModal(false)} disabled={!!busyAction} />
+            </View>
+            <ScrollView style={s.moveList} contentContainerStyle={s.moveListInner} showsVerticalScrollIndicator={false}>
+              {moveTargetsLoading ? (
+                <View style={s.moveState}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                  <Text style={s.moveStateText}>正在读取本科室其他文件夹</Text>
+                </View>
+              ) : moveTargetsError ? (
+                <View style={s.moveState}>
+                  <MaterialCommunityIcons name="alert-circle-outline" size={24} color={colors.error} />
+                  <Text style={s.moveStateText}>{moveTargetsError}</Text>
+                  <TouchableOpacity style={s.moveRetryBtn} onPress={loadMoveTargets} activeOpacity={0.78}>
+                    <MaterialCommunityIcons name="refresh" size={15} color={colors.primary} />
+                    <Text style={s.moveRetryText}>重试</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : moveTargetPoints.length === 0 ? (
+                <View style={s.moveState}>
+                  <MaterialCommunityIcons name="folder-alert-outline" size={26} color={colors.textSecondary} />
+                  <Text style={s.moveStateTitle}>暂无可移动到的其他文件夹</Text>
+                  <Text style={s.moveStateText}>请先在当前科室新建另一个资料组，再回来整理文件。</Text>
+                </View>
+              ) : (
+                moveTargetPoints.map((target) => {
+                  const isTarget = String(target.id) === String(moveTargetPointId);
+                  const targetCount = Number(target.fileCount ?? target.files?.length ?? 0) || 0;
+                  return (
+                    <TouchableOpacity
+                      key={target.id}
+                      style={[s.moveTargetRow, isTarget && s.moveTargetRowActive]}
+                      onPress={() => setMoveTargetPointId(String(target.id))}
+                      activeOpacity={0.78}
+                    >
+                      <View style={[s.moveFolderIcon, isTarget && s.moveFolderIconActive]}>
+                        <MaterialCommunityIcons name="folder-outline" size={20} color={isTarget ? colors.white : colors.primary} />
+                      </View>
+                      <View style={s.moveTargetCopy}>
+                        <Text style={s.moveTargetName} numberOfLines={1}>{target.name}</Text>
+                        <Text style={s.moveTargetMeta} numberOfLines={1}>{target.category || '未分类'} · {targetCount} 个文件</Text>
+                      </View>
+                      <View style={[s.moveRadio, isTarget && s.moveRadioActive]}>
+                        {isTarget && <MaterialCommunityIcons name="check" size={14} color={colors.white} />}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </ScrollView>
+            <View style={s.moveFooter}>
+              <TouchableOpacity style={s.moveCancelBtn} onPress={() => setShowMoveFilesModal(false)} disabled={!!busyAction} activeOpacity={0.78}>
+                <Text style={s.moveCancelText}>取消</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.moveConfirmBtn, (!moveTargetPointId || !!busyAction || moveTargetsLoading) && s.disabled]}
+                onPress={moveFilesToTarget}
+                disabled={!moveTargetPointId || !!busyAction || moveTargetsLoading}
+                activeOpacity={0.82}
+              >
+                {busyAction === 'move' ? (
+                  <ActivityIndicator color={colors.white} size="small" />
+                ) : (
+                  <MaterialCommunityIcons name="folder-move-outline" size={18} color={colors.white} />
+                )}
+                <Text style={s.moveConfirmText}>{busyAction === 'move' ? '移动中' : '确认移动'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {showFileFilters && (
+        <View style={[s.fileFilterOverlay, isCompact && s.fileFilterOverlayCompact]}>
+          <Pressable style={s.moreBackdrop} onPress={() => setShowFileFilters(false)} />
+          <View style={[s.fileFilterSheet, !isCompact && s.fileFilterSheetWide, { paddingBottom: isCompact ? Math.max(insets.bottom, 16) : 16 }]}>
+            {isCompact && <View style={s.sheetHandle} />}
+            <View style={s.fileFilterHead}>
+              <View>
+                <Text style={s.fileFilterTitle}>筛选文件</Text>
+                <Text style={s.fileFilterCaption}>只筛选当前资料组内的文件</Text>
+              </View>
+              <HeaderButton icon="close" label="关闭" onPress={() => setShowFileFilters(false)} />
+            </View>
+            <View style={s.fileFilterGrid}>
+              {fileFilterOptions.map((option) => {
+                const isActive = option.id === fileFilter;
+                const count = getFilterCount(option.id);
+                return (
+                  <TouchableOpacity
+                    key={option.id}
+                    style={[s.fileFilterOption, isActive && s.fileFilterOptionActive]}
+                    onPress={() => {
+                      setFileFilter(option.id);
+                      setShowFileFilters(false);
+                    }}
+                    activeOpacity={0.78}
+                  >
+                    <View style={[s.fileFilterOptionIcon, isActive && s.fileFilterOptionIconActive]}>
+                      <MaterialCommunityIcons name={option.icon} size={18} color={isActive ? colors.white : colors.primary} />
+                    </View>
+                    <View style={s.fileFilterOptionCopy}>
+                      <Text style={[s.fileFilterOptionText, isActive && s.fileFilterOptionTextActive]}>{option.label}</Text>
+                      <Text style={[s.fileFilterOptionCount, isActive && s.fileFilterOptionCountActive]}>{count} 个</Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            {isFilteringFiles && (
+              <TouchableOpacity
+                style={s.fileFilterClearBtn}
+                onPress={() => {
+                  resetFileSearchFilters();
+                  setShowFileFilters(false);
+                }}
+                activeOpacity={0.78}
+              >
+                <MaterialCommunityIcons name="filter-remove-outline" size={18} color={colors.primary} />
+                <Text style={s.fileFilterClearText}>清空搜索与筛选</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      {fileActionTarget && (
+        <View style={[s.fileActionOverlay, isCompact && s.fileActionOverlayCompact]}>
+          <Pressable style={s.moreBackdrop} onPress={closeFileActions} />
+          <View style={[s.fileActionSheet, !isCompact && s.fileActionSheetWide, { paddingBottom: isCompact ? Math.max(insets.bottom, 16) : 16 }]}>
+            {isCompact && <View style={s.sheetHandle} />}
+            <View style={s.fileActionHead}>
+              <View style={s.fileActionTitleWrap}>
+                <Text style={s.fileActionTitle}>文件操作</Text>
+                <Text style={s.fileActionName} numberOfLines={1}>{fileActionTarget.name}</Text>
+              </View>
+              <HeaderButton icon="close" label="关闭" onPress={closeFileActions} disabled={!!busyAction} />
+            </View>
+            {canEditFiles && (
+              <TouchableOpacity style={s.fileSheetAction} onPress={() => openFileEdit(fileActionTarget)} disabled={!!busyAction} activeOpacity={0.78}>
+                <View style={s.fileSheetIcon}><MaterialCommunityIcons name="pencil-outline" size={21} color={colors.primary} /></View>
+                <View style={s.fileSheetCopy}><Text style={s.fileSheetTitle}>编辑名称与说明</Text><Text style={s.fileSheetCaption}>修改文件名、备注和标签</Text></View>
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            )}
+            {canMoveFiles && (
+              <TouchableOpacity style={s.fileSheetAction} onPress={() => { const target = fileActionTarget; setFileActionTarget(null); openMoveFiles([target]); }} disabled={!!busyAction} activeOpacity={0.78}>
+                <View style={s.fileSheetIcon}><MaterialCommunityIcons name="folder-move-outline" size={21} color={colors.primary} /></View>
+                <View style={s.fileSheetCopy}><Text style={s.fileSheetTitle}>移动到其他文件夹</Text><Text style={s.fileSheetCaption}>从当前文件夹移出并归入目标文件夹</Text></View>
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity style={s.fileSheetAction} onPress={() => { const target = fileActionTarget; setFileActionTarget(null); setViewedFile(target); handleDownloadFile(target); }} disabled={!!busyAction} activeOpacity={0.78}>
+              <View style={s.fileSheetIcon}><MaterialCommunityIcons name="download-outline" size={21} color={colors.primary} /></View>
+              <View style={s.fileSheetCopy}><Text style={s.fileSheetTitle}>下载文件</Text><Text style={s.fileSheetCaption}>保存到本机或浏览器下载目录</Text></View>
+              <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} />
+            </TouchableOpacity>
+            {fileActionTarget.remote && canUploadVersions && (
+              <TouchableOpacity style={s.fileSheetAction} onPress={() => { const target = fileActionTarget; setFileActionTarget(null); handleUploadNewVersion(target); }} disabled={!!busyAction} activeOpacity={0.78}>
+                <View style={s.fileSheetIcon}><MaterialCommunityIcons name="upload-outline" size={21} color={colors.primary} /></View>
+                <View style={s.fileSheetCopy}><Text style={s.fileSheetTitle}>上传新版本</Text><Text style={s.fileSheetCaption}>保留版本记录并替换当前文件</Text></View>
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity style={s.fileSheetAction} onPress={() => { const target = fileActionTarget; setFileActionTarget(null); handleFavoriteFile(target); }} disabled={!!busyAction} activeOpacity={0.78}>
+              <View style={[s.fileSheetIcon, s.fileSheetIconFavorite]}><MaterialCommunityIcons name={fileActionTarget.isFavorited ? 'star-off-outline' : 'star-plus-outline'} size={21} color={colors.warningText} /></View>
+              <View style={s.fileSheetCopy}><Text style={s.fileSheetTitle}>{fileActionTarget.isFavorited ? '取消收藏' : '收藏到我的'}</Text><Text style={s.fileSheetCaption}>{fileActionTarget.isFavorited ? '从个人常用资料中移除' : '在“我的”里快速找到这个文件'}</Text></View>
+              <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} />
+            </TouchableOpacity>
+            {canDeleteFiles && (
+              <TouchableOpacity style={[s.fileSheetAction, s.fileSheetActionDanger]} onPress={() => { const target = fileActionTarget; setFileActionTarget(null); handleDeleteFile(target); }} disabled={!!busyAction} activeOpacity={0.78}>
+                <View style={[s.fileSheetIcon, s.fileSheetIconDanger]}><MaterialCommunityIcons name="trash-can-outline" size={21} color={colors.error} /></View>
+                <View style={s.fileSheetCopy}><Text style={[s.fileSheetTitle, s.fileSheetTitleDanger]}>删除文件</Text><Text style={s.fileSheetCaption}>删除前会再次确认</Text></View>
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.error} />
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      {fileEditTarget && (
+        <View style={[s.fileEditOverlay, isCompact && s.fileEditOverlayCompact]}>
+          <Pressable style={s.moreBackdrop} onPress={closeFileEdit} />
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={[s.fileEditKeyboard, isCompact && s.fileEditKeyboardCompact]}
+          >
+            <View style={[s.fileEditSheet, !isCompact && s.fileEditSheetWide, { paddingBottom: isCompact ? Math.max(insets.bottom, 16) : 16 }]}>
+              {isCompact && <View style={s.sheetHandle} />}
+              <View style={s.fileActionHead}>
+                <View style={s.fileActionTitleWrap}>
+                  <Text style={s.fileActionTitle}>编辑文件信息</Text>
+                  <Text style={s.fileActionName} numberOfLines={1}>{fileEditTarget.name}</Text>
+                </View>
+                <HeaderButton icon="close" label="关闭" onPress={closeFileEdit} disabled={!!busyAction} />
+              </View>
+              <View style={s.fileEditField}>
+                <Text style={s.fileEditLabel}>文件名</Text>
+                <TextInput
+                  style={s.fileEditInput}
+                  value={fileEditName}
+                  onChangeText={setFileEditName}
+                  placeholder="输入文件名"
+                  placeholderTextColor={colors.textSecondary}
+                  returnKeyType="done"
+                  onSubmitEditing={Keyboard.dismiss}
+                />
+              </View>
+              <View style={s.fileEditField}>
+                <Text style={s.fileEditLabel}>说明</Text>
+                <TextInput
+                  style={[s.fileEditInput, s.fileEditArea]}
+                  value={fileEditDesc}
+                  onChangeText={setFileEditDesc}
+                  placeholder="补充文件用途、适用场景或注意事项"
+                  placeholderTextColor={colors.textSecondary}
+                  multiline
+                  textAlignVertical="top"
+                />
+              </View>
+              <View style={s.fileEditField}>
+                <Text style={s.fileEditLabel}>标签</Text>
+                <TextInput
+                  style={s.fileEditInput}
+                  value={fileEditTags}
+                  onChangeText={setFileEditTags}
+                  placeholder="多个标签用空格或逗号分隔"
+                  placeholderTextColor={colors.textSecondary}
+                  returnKeyType="done"
+                  onSubmitEditing={Keyboard.dismiss}
+                />
+                <Text style={s.fileEditHint}>标签只用于检索和整理，不改变资料库原始分类。</Text>
+              </View>
+              <View style={s.fileEditFooter}>
+                <TouchableOpacity style={s.fileEditCancelBtn} onPress={closeFileEdit} disabled={!!busyAction} activeOpacity={0.78}>
+                  <Text style={s.fileEditCancelText}>取消</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[s.fileEditSaveBtn, (!fileEditName.trim() || !!busyAction) && s.disabled]} onPress={saveFileEdit} disabled={!fileEditName.trim() || !!busyAction} activeOpacity={0.82}>
+                  {busyAction === 'fileEdit' ? (
+                    <ActivityIndicator size="small" color={colors.white} />
+                  ) : (
+                    <MaterialCommunityIcons name="content-save-outline" size={18} color={colors.white} />
+                  )}
+                  <Text style={s.fileEditSaveText}>{busyAction === 'fileEdit' ? '保存中' : '保存'}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
         </View>
       )}
 
@@ -1357,9 +2054,28 @@ const s = StyleSheet.create({
 
   // File panel
   filePanel: { width: 300, flexShrink: 0, borderRightWidth: 1, borderRightColor: colors.borderSoft, backgroundColor: colors.surfaceSoft },
-  filePanelHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.borderSoft },
+  filePanelHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.borderSoft },
+  filePanelHeadCopy: { flex: 1, minWidth: 0 },
   filePanelTitle: { fontSize: 11, fontWeight: '700', color: colors.textSecondary, textTransform: 'uppercase', letterSpacing: 0.5 },
   filePanelCount: { fontSize: 11, fontWeight: '700', color: colors.primary },
+  filePanelTools: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  filePanelToolBtn: { minHeight: 30, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.borderSoft, backgroundColor: colors.surface, gap: 4 },
+  filePanelToolText: { fontSize: 11, fontWeight: '800', color: colors.primary },
+  filePanelMoveBtn: { backgroundColor: colors.primarySoft, borderColor: colors.primarySoft },
+  filePanelMoveBtnActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  filePanelMoveTextActive: { color: colors.white },
+  fileSearchWrap: { paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.borderSoft, backgroundColor: colors.surface },
+  fileSearchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  fileSearchBox: { flex: 1, minHeight: 38, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.borderSoft, backgroundColor: colors.surfaceSoft },
+  fileSearchInput: { flex: 1, minWidth: 0, paddingVertical: 7, fontSize: 13, fontWeight: '700', color: colors.text, ...(Platform.OS === 'web' ? { outlineStyle: 'none' } : {}) },
+  fileSearchClear: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceMuted },
+  fileFilterBtn: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.primarySoft, backgroundColor: colors.primarySoft },
+  fileFilterBtnActive: { borderColor: colors.primary, backgroundColor: colors.primary },
+  fileFilterBtnText: { fontSize: 12, fontWeight: '900', color: colors.primary },
+  fileFilterBtnTextActive: { color: colors.white },
+  fileFilterSummary: { minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 7 },
+  fileFilterSummaryText: { flex: 1, minWidth: 0, fontSize: 11, fontWeight: '700', color: colors.textSecondary },
+  fileFilterResetText: { fontSize: 11, fontWeight: '900', color: colors.primary },
   filePanelList: { flex: 1 },
   fileLoadStatus: { minHeight: 46, flexDirection: 'row', alignItems: 'center', margin: 8, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.errorSoft },
   fileLoadText: { flex: 1, marginLeft: 7, fontSize: 11, lineHeight: 16, fontWeight: '700', color: colors.errorText },
@@ -1382,12 +2098,13 @@ const s = StyleSheet.create({
   fileActionBtn: { width: 32, height: 32, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
   fileFavoriteBtn: { width: 32, height: 32, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.warningSoft },
   fileFavoriteBtnActive: { borderWidth: 1, borderColor: colors.warning },
-  fileActionDanger: { backgroundColor: colors.errorSoft },
   checkbox: { width: 20, height: 20, borderRadius: 5, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', marginRight: 8 },
   checkboxChecked: { backgroundColor: colors.primary, borderColor: colors.primary },
 
   // ── Mobile: workspace ──
   workspaceMobile: { flex: 1, minHeight: 0 },
+  mobileFileToolbar: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, paddingBottom: 8 },
+  mobileFileToolbarCopy: { flex: 1, minWidth: 0 },
   fileListMobile: { flex: 1 },
   fileItemMobile: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 4, borderBottomWidth: 1, borderBottomColor: colors.borderSoft },
   fileMainMobile: { flex: 1, flexDirection: 'row', alignItems: 'center', minWidth: 0 },
@@ -1447,13 +2164,106 @@ const s = StyleSheet.create({
   batchBtnCancel: { fontSize: 12, fontWeight: '600', color: colors.textSecondary },
   batchBtnDl: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 7, backgroundColor: colors.primary, gap: 5 },
   batchBtnDlText: { fontSize: 12, fontWeight: '700', color: colors.white },
+  batchBtnMove: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 7, backgroundColor: colors.primarySoft, gap: 4 },
+  batchBtnMoveText: { fontSize: 12, fontWeight: '700', color: colors.primary },
   batchBtnDel: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 7, backgroundColor: colors.errorSoft, gap: 4 },
   batchBtnDelText: { fontSize: 12, fontWeight: '700', color: colors.errorText },
+
+  // Move files sheet
+  moveOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 22, justifyContent: 'flex-start', alignItems: 'flex-end', paddingTop: 64, paddingRight: 10 },
+  moveOverlayCompact: { justifyContent: 'flex-end', alignItems: 'stretch', paddingTop: 0, paddingRight: 0 },
+  moveSheet: { width: '100%', maxHeight: '78%', padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16, backgroundColor: colors.surface },
+  moveSheetWide: { width: 380, borderRadius: 12, ...shadows.medium },
+  moveHead: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  moveTitleWrap: { flex: 1, minWidth: 0 },
+  moveTitle: { fontSize: 18, fontWeight: '900', color: colors.text },
+  moveCaption: { marginTop: 3, fontSize: 11, lineHeight: 16, color: colors.textSecondary },
+  moveList: { maxHeight: 360, marginTop: 8 },
+  moveListInner: { paddingBottom: 4 },
+  moveState: { minHeight: 150, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18, paddingVertical: 22, borderRadius: 12, borderWidth: 1, borderColor: colors.borderSoft, backgroundColor: colors.surfaceSoft },
+  moveStateTitle: { marginTop: 8, fontSize: 13, fontWeight: '900', color: colors.text, textAlign: 'center' },
+  moveStateText: { marginTop: 8, fontSize: 12, lineHeight: 18, fontWeight: '700', color: colors.textSecondary, textAlign: 'center' },
+  moveRetryBtn: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, marginTop: 12, paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.primarySoft },
+  moveRetryText: { fontSize: 12, fontWeight: '900', color: colors.primary },
+  moveTargetRow: { minHeight: 64, flexDirection: 'row', alignItems: 'center', paddingVertical: 9, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.borderSoft, backgroundColor: colors.surfaceSoft, marginBottom: 8 },
+  moveTargetRowActive: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  moveFolderIcon: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  moveFolderIconActive: { backgroundColor: colors.primary },
+  moveTargetCopy: { flex: 1, minWidth: 0, marginLeft: 10 },
+  moveTargetName: { fontSize: 14, fontWeight: '800', color: colors.text },
+  moveTargetMeta: { marginTop: 3, fontSize: 11, color: colors.textSecondary },
+  moveRadio: { width: 24, height: 24, borderRadius: 12, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
+  moveRadioActive: { borderColor: colors.primary, backgroundColor: colors.primary },
+  moveFooter: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 8 },
+  moveCancelBtn: { flex: 1, minHeight: 40, borderRadius: 9, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  moveCancelText: { fontSize: 13, fontWeight: '800', color: colors.textSecondary },
+  moveConfirmBtn: { flex: 1.2, minHeight: 40, borderRadius: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary, gap: 6 },
+  moveConfirmText: { fontSize: 13, fontWeight: '800', color: colors.white },
+
+  // File filter sheet
+  fileFilterOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 23, justifyContent: 'flex-start', alignItems: 'flex-end', paddingTop: 64, paddingRight: 10 },
+  fileFilterOverlayCompact: { justifyContent: 'flex-end', alignItems: 'stretch', paddingTop: 0, paddingRight: 0 },
+  fileFilterSheet: { width: '100%', padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16, backgroundColor: colors.surface },
+  fileFilterSheetWide: { width: 390, borderRadius: 12, ...shadows.medium },
+  fileFilterHead: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  fileFilterTitle: { fontSize: 18, fontWeight: '900', color: colors.text },
+  fileFilterCaption: { marginTop: 3, fontSize: 11, fontWeight: '700', color: colors.textSecondary },
+  fileFilterGrid: { marginTop: 10, flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  fileFilterOption: { width: '48%', minHeight: 58, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, borderRadius: 12, borderWidth: 1, borderColor: colors.borderSoft, backgroundColor: colors.surfaceSoft },
+  fileFilterOptionActive: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  fileFilterOptionIcon: { width: 34, height: 34, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  fileFilterOptionIconActive: { backgroundColor: colors.primary },
+  fileFilterOptionCopy: { flex: 1, minWidth: 0, marginLeft: 9 },
+  fileFilterOptionText: { fontSize: 13, fontWeight: '900', color: colors.text },
+  fileFilterOptionTextActive: { color: colors.primary },
+  fileFilterOptionCount: { marginTop: 2, fontSize: 11, fontWeight: '700', color: colors.textSecondary },
+  fileFilterOptionCountActive: { color: colors.primary },
+  fileFilterClearBtn: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 14, borderRadius: 10, backgroundColor: colors.primarySoft },
+  fileFilterClearText: { fontSize: 13, fontWeight: '900', color: colors.primary },
+
+  // File action sheet
+  fileActionOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 24, justifyContent: 'flex-start', alignItems: 'flex-end', paddingTop: 64, paddingRight: 10 },
+  fileActionOverlayCompact: { justifyContent: 'flex-end', alignItems: 'stretch', paddingTop: 0, paddingRight: 0 },
+  fileActionSheet: { width: '100%', padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16, backgroundColor: colors.surface },
+  fileActionSheetWide: { width: 390, borderRadius: 12, ...shadows.medium },
+  fileActionHead: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 4 },
+  fileActionTitleWrap: { flex: 1, minWidth: 0 },
+  fileActionTitle: { fontSize: 18, fontWeight: '900', color: colors.text },
+  fileActionName: { marginTop: 3, fontSize: 11, fontWeight: '700', color: colors.textSecondary },
+  fileSheetAction: { minHeight: 62, flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderTopColor: colors.borderSoft },
+  fileSheetActionDanger: { marginTop: 2 },
+  fileSheetIcon: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primarySoft },
+  fileSheetIconFavorite: { backgroundColor: colors.warningSoft },
+  fileSheetIconDanger: { backgroundColor: colors.errorSoft },
+  fileSheetCopy: { flex: 1, minWidth: 0, marginLeft: 11 },
+  fileSheetTitle: { fontSize: 14, fontWeight: '900', color: colors.text },
+  fileSheetTitleDanger: { color: colors.errorText },
+  fileSheetCaption: { marginTop: 3, fontSize: 11, lineHeight: 16, color: colors.textSecondary },
+
+  // File edit sheet
+  fileEditOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 25, justifyContent: 'flex-start', alignItems: 'flex-end', paddingTop: 64, paddingRight: 10 },
+  fileEditOverlayCompact: { justifyContent: 'flex-end', alignItems: 'stretch', paddingTop: 0, paddingRight: 0 },
+  fileEditKeyboard: { width: 390, maxWidth: '100%' },
+  fileEditKeyboardCompact: { width: '100%' },
+  fileEditSheet: { width: '100%', padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16, backgroundColor: colors.surface },
+  fileEditSheetWide: { borderRadius: 12, ...shadows.medium },
+  fileEditField: { marginTop: 12 },
+  fileEditLabel: { marginBottom: 6, fontSize: 12, fontWeight: '900', color: colors.textSecondary },
+  fileEditInput: { minHeight: 42, borderWidth: 1, borderColor: colors.borderSoft, borderRadius: 10, backgroundColor: colors.surfaceSoft, paddingHorizontal: 12, paddingVertical: 9, fontSize: 14, fontWeight: '700', color: colors.text },
+  fileEditArea: { minHeight: 92, lineHeight: 20 },
+  fileEditHint: { marginTop: 6, fontSize: 11, lineHeight: 16, color: colors.textSecondary },
+  fileEditFooter: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 16 },
+  fileEditCancelBtn: { flex: 1, minHeight: 42, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  fileEditCancelText: { fontSize: 13, fontWeight: '800', color: colors.textSecondary },
+  fileEditSaveBtn: { flex: 1.2, minHeight: 42, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: colors.primary },
+  fileEditSaveText: { fontSize: 13, fontWeight: '900', color: colors.white },
 
   // ── Empty state ──
   emptyState: { padding: 48, alignItems: 'center' },
   emptyText: { marginTop: 12, fontSize: 14, fontWeight: '700', color: colors.textSecondary },
   emptySubtext: { marginTop: 4, fontSize: 11, color: colors.textSecondary, textAlign: 'center' },
+  emptyActionBtn: { minHeight: 34, marginTop: 12, paddingHorizontal: 14, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primarySoft },
+  emptyActionText: { fontSize: 12, fontWeight: '900', color: colors.primary },
 
   // ── More actions ──
   moreOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 20, justifyContent: 'flex-start', alignItems: 'flex-end', paddingTop: 60, paddingRight: 10 },

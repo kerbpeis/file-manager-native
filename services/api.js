@@ -318,6 +318,12 @@ export const FileAPI = {
   // 删除文件
   deleteFile: (id) => request(`/files/${id}`, { method: 'DELETE' }),
 
+  // 移动文件到其他资料组
+  moveFile: (id, knowledgePointId) => request(`/files/${id}/move`, {
+    method: 'PATCH',
+    body: JSON.stringify({ knowledgePointId }),
+  }),
+
   // 下载文件
   downloadFile: (id) => request(`/files/${id}/download`),
 
@@ -394,6 +400,49 @@ export const FavoriteAPI = {
   }),
 
   deleteFavorite: (type, id) => request(`/favorites/${type}/${id}`, { method: 'DELETE' }),
+};
+
+// 科室资料分类/书签配置 API
+export const SectionCategoryAPI = {
+  getCategories: (params = {}) => {
+    const queryString = new URLSearchParams(params).toString();
+    return request(`/section-categories${queryString ? `?${queryString}` : ''}`);
+  },
+
+  saveCategories: (data) => request('/section-categories', {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  }),
+};
+
+// 操作审计日志 API：用于资料库管理动作回溯。
+export const AuditLogAPI = {
+  getLogs: (params = {}) => {
+    const queryString = new URLSearchParams(params).toString();
+    return request(`/audit-logs${queryString ? `?${queryString}` : ''}`);
+  },
+};
+
+// 用户与权限管理 API：管理员维护账号、组织归属和资料权限。
+export const UserAPI = {
+  getUsers: (params = {}) => {
+    const queryString = new URLSearchParams(params).toString();
+    return request(`/users${queryString ? `?${queryString}` : ''}`);
+  },
+
+  getPermissions: () => request('/users/permissions'),
+
+  createUser: (data) => request('/users', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  }),
+
+  updateUser: (id, data) => request(`/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  }),
+
+  deleteUser: (id) => request(`/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };
 
 // 个人知识空间 API：同步“我的”页书签、个人条目、文件夹和最近阅读。
@@ -679,6 +728,9 @@ export default {
   File: FileAPI,
   LibraryDocument: LibraryDocumentAPI,
   Favorite: FavoriteAPI,
+  SectionCategory: SectionCategoryAPI,
+  AuditLog: AuditLogAPI,
+  User: UserAPI,
   PrivateKnowledge: PrivateKnowledgeAPI,
   Agent: AgentAPI,
   Department: DepartmentAPI,

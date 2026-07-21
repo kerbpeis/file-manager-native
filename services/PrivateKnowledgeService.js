@@ -64,8 +64,8 @@ const canUseRemoteFavorites = () => isApiConfigured() && Boolean(getAuthToken())
 const canUseRemotePrivateWorkspace = () => isApiConfigured() && Boolean(getAuthToken());
 
 const toRemoteId = (value) => {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? String(parsed) : null;
+  const id = String(value ?? '').trim();
+  return id ? id : null;
 };
 
 const getRemoteName = (value, fallback = '') => {
@@ -387,6 +387,7 @@ export const loadRemotePrivateWorkspace = async (options = {}) => {
         remote: true,
         exists: Boolean(data?.exists),
         workspace: data?.workspace || null,
+        updatedAt: data?.updatedAt || '',
         error: '',
       }
       : data?.workspace || null;
@@ -414,6 +415,7 @@ export const saveRemotePrivateWorkspace = async (workspace, options = {}) => {
         remote: true,
         exists: Boolean(data?.exists),
         workspace: data?.workspace || null,
+        updatedAt: data?.updatedAt || '',
         error: '',
       }
       : data?.workspace || null;

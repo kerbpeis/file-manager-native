@@ -5,9 +5,11 @@ import {
   getAuthToken,
   isApiConfigured,
   KnowledgePointAPI,
+  SectionCategoryAPI,
 } from './api';
 
 export const SECTION_KNOWLEDGE_PREFIX = 'knowledgePoints_';
+export const SECTION_CATEGORY_PREFIX = 'sectionCategories_';
 
 const todayString = () => new Date().toISOString().split('T')[0];
 
@@ -15,6 +17,9 @@ const normalizeName = (value, fallback = '未分类') => String(value || fallbac
 const canUseRemoteKnowledge = () => isApiConfigured() && Boolean(getAuthToken());
 
 export const getSectionKnowledgeStorageKey = (sectionName) => `${SECTION_KNOWLEDGE_PREFIX}${normalizeName(sectionName, '默认科室')}`;
+export const getSectionCategoryStorageKey = ({ profession, section } = {}) => (
+  `${SECTION_CATEGORY_PREFIX}${normalizeName(profession, '默认专业')}_${normalizeName(section, '默认科室')}`
+);
 
 export const getPointFileCount = (point) => {
   const count = Number(point?.fileCount ?? point?.files?.length ?? 0);
@@ -220,6 +225,74 @@ export const saveSectionKnowledgePoints = async (sectionName, points) => {
     console.warn('科室文件夹保存失败。', error);
     return false;
   }
+};
+
+const readLocalJson = async (key, fallback = null) => {
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    }
+    const raw = await AsyncStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const writeLocalJson = async (key, value) => {
+  const payload = JSON.stringify(value);
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.setItem(key, payload);
+    return true;
+  }
+  await AsyncStorage.setItem(key, payload);
+  return true;
+};
+
+export const loadSectionCategoryConfig = async ({ profession, section, fallback = [], onRemoteError } = {}) => {
+  const professionName = normalizeName(profession, '默认专业');
+  const sectionName = normalizeName(section, '默认科室');
+  if (canUseRemoteKnowledge()) {
+    try {
+      const data = await SectionCategoryAPI.getCategories({
+        profession: professionName,
+        section: sectionName,
+      });
+      if (Array.isArray(data.categories)) return data.categories;
+    } catch (error) {
+      if (typeof onRemoteError === 'function') onRemoteError(error);
+      console.warn('科室分类配置后端读取失败，已切换到本地配置。', error);
+    }
+  }
+
+  const currentKey = getSectionCategoryStorageKey({ profession: professionName, section: sectionName });
+  const legacyKey = `${SECTION_CATEGORY_PREFIX}${sectionName}`;
+  const current = await readLocalJson(currentKey, null);
+  if (Array.isArray(current)) return current;
+  const legacy = await readLocalJson(legacyKey, null);
+  return Array.isArray(legacy) ? legacy : fallback;
+};
+
+export const saveSectionCategoryConfig = async ({ profession, section, categories } = {}) => {
+  const professionName = normalizeName(profession, '默认专业');
+  const sectionName = normalizeName(section, '默认科室');
+  if (canUseRemoteKnowledge()) {
+    try {
+      await SectionCategoryAPI.saveCategories({
+        profession: professionName,
+        section: sectionName,
+        categories: Array.isArray(categories) ? categories : [],
+      });
+      return true;
+    } catch (error) {
+      console.warn('科室分类配置后端保存失败，已保存到本地缓存。', error);
+    }
+  }
+
+  const currentKey = getSectionCategoryStorageKey({ profession: professionName, section: sectionName });
+  await writeLocalJson(currentKey, Array.isArray(categories) ? categories : []);
+  return true;
 };
 
 export const createSectionKnowledgePoint = async (point, context = {}) => {

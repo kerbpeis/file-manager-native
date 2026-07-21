@@ -4,9 +4,13 @@
   "main": "index.js",
   "scripts": {
     "start": "expo start",
+    "api": "node server/index.js",
+    "api:json": "API_STORE=json node server/index.js",
+    "api:sqlite": "API_STORE=sqlite NODE_NO_WARNINGS=1 node server/index.js",
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "dev:web:api": "EXPO_PUBLIC_API_URL=http://localhost:3001/api expo start --web --port 19006 --host localhost",
     "web:api": "EXPO_PUBLIC_API_URL=http://localhost:3001/api expo start --web --port 19006 --host localhost"
   },
   "dependencies": {

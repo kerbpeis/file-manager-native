@@ -15,11 +15,14 @@ import {
   createSectionKnowledgePoint,
   deleteSectionKnowledgePoint,
   getDefaultSectionKnowledgePoints,
+  loadSectionCategoryConfig,
   loadSectionKnowledgePoints,
+  saveSectionCategoryConfig,
   saveSectionKnowledgePoints,
   updateSectionKnowledgePoint,
 } from '../services/SectionKnowledgeService';
 import {
+  AuditLogAPI,
   FileAPI,
   getAuthToken,
   isApiConfigured,
@@ -28,11 +31,6 @@ import {
   favoriteSectionGroupToPrivateKnowledge,
   unfavoriteSectionGroupFromPrivateKnowledge,
 } from '../services/PrivateKnowledgeService';
-
-let AsyncStorage;
-if (Platform.OS !== 'web') {
-  try { const m = require('@react-native-async-storage/async-storage'); AsyncStorage = m.default || m; } catch (e) {}
-}
 
 // ---- Category meta ----
 const CATEGORY_META = {
@@ -111,6 +109,45 @@ const getFilesForPoint = (point, today) => {
   return Array.from({ length: n }).map((_, i) => ({ id: `${point.id}-ph-${i}`, name: `${point.name}资料 ${i+1}`, type: i%2===0?'pdf':'document', size: i%2===0?'2.4MB':'1.2MB', date: point.updatedAt || today }));
 };
 const sanitizePkg = (v, fb='未命名') => { const c = String(v||fb).replace(/[\\/:*?"<>|]/g,'-').replace(/\s+/g,' ').trim(); return c||fb; };
+const AUDIT_ACTION_LABELS = {
+  section_categories_updated: '更新分类',
+  knowledge_point_created: '新建文件夹',
+  knowledge_point_updated: '编辑文件夹',
+  knowledge_point_deleted: '删除文件夹',
+  file_uploaded: '上传文件',
+  file_version_uploaded: '更新版本',
+  file_moved: '移动文件',
+  file_updated: '编辑文件',
+  file_deleted: '删除文件',
+};
+const AUDIT_ENTITY_FILTERS = [
+  { id: 'all', label: '全部' },
+  { id: 'knowledge_point', label: '文件夹' },
+  { id: 'file', label: '文件' },
+  { id: 'section_categories', label: '书签' },
+];
+const getAuditActionLabel = (action) => AUDIT_ACTION_LABELS[action] || action || '操作记录';
+const getAuditToneColor = (action = '') => {
+  if (action.includes('deleted')) return colors.error;
+  if (action.includes('uploaded') || action.includes('created')) return colors.success;
+  if (action.includes('moved')) return colors.warning;
+  return colors.primary;
+};
+const formatAuditTime = (value) => {
+  if (!value) return '刚刚';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const now = new Date();
+  const diff = now.getTime() - date.getTime();
+  if (diff >= 0 && diff < 60000) return '刚刚';
+  if (diff >= 0 && diff < 3600000) return `${Math.max(1, Math.floor(diff / 60000))} 分钟前`;
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const pad = (num) => String(num).padStart(2, '0');
+  const datePart = sameYear
+    ? `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${datePart} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+};
 
 const SectionRoomPage = ({ profession, department, userDepartment, userSection, canManageFiles, sectionCapabilities, launchIntent, onBack, onKnowledgePointPress, onUpdateKnowledgePoint }) => {
   const { width: vw } = useWindowDimensions();
@@ -148,6 +185,11 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   const [selectedPoints, setSelectedPoints] = useState([]);
   const [showVisualization, setShowVisualization] = useState(false);
   const [mainScrollEnabled, setMainScrollEnabled] = useState(true);
+  const [showAuditLog, setShowAuditLog] = useState(false);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const [auditFilter, setAuditFilter] = useState('all');
 
   // Bookmark state — 滚动即选
   const [activeCategory, setActiveCategory] = useState(null); // 当前书签；搜索时保留但不参与筛选
@@ -184,6 +226,9 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   const [importErrors, setImportErrors] = useState([]);
   const [importMode, setImportMode] = useState('incremental');
   const [pendingImportFiles, setPendingImportFiles] = useState([]);
+  const [uploadTargetMode, setUploadTargetMode] = useState('new');
+  const [uploadTargetPointId, setUploadTargetPointId] = useState('');
+  const [uploadFolderName, setUploadFolderName] = useState('');
   const [exportScope, setExportScope] = useState('all');
   const [selectedExportKnowledgePoints, setSelectedExportKnowledgePoints] = useState([]);
 
@@ -249,6 +294,30 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   const getCategoryLabel = React.useCallback((cat) => {
     return getSectionCatMeta(cat)?.label || cat || SYSTEM_CATEGORY;
   }, [getSectionCatMeta]);
+
+  const selectedBookmarkCat = activeCategory || bookmarkCats[activeBookmarkIndex] || bookmarkCats[0] || SYSTEM_CATEGORY;
+  const selectedBookmarkMeta = getSectionCatMeta(selectedBookmarkCat);
+  const selectedBookmarkLabel = getCategoryLabel(selectedBookmarkCat);
+  const uploadTargetPoints = useMemo(
+    () => knowledgePoints.filter((point) => normalizeText(point.category, SYSTEM_CATEGORY) === selectedBookmarkCat),
+    [knowledgePoints, selectedBookmarkCat]
+  );
+  const selectedUploadTargetPoint = useMemo(
+    () => uploadTargetPoints.find((point) => String(point.id) === String(uploadTargetPointId)) || null,
+    [uploadTargetPointId, uploadTargetPoints]
+  );
+
+  useEffect(() => {
+    if (uploadTargetMode !== 'existing') return;
+    if (!uploadTargetPoints.length) {
+      setUploadTargetMode('new');
+      setUploadTargetPointId('');
+      return;
+    }
+    if (!uploadTargetPoints.some((point) => String(point.id) === String(uploadTargetPointId))) {
+      setUploadTargetPointId(String(uploadTargetPoints[0].id));
+    }
+  }, [uploadTargetMode, uploadTargetPointId, uploadTargetPoints]);
 
   const openCategoryModal = React.useCallback((mode = 'edit', cat = activeCategory || bookmarkCats[activeBookmarkIndex] || SYSTEM_CATEGORY) => {
     if (mode === 'edit' && searchKeyword.trim()) {
@@ -607,6 +676,10 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   }, [knowledgePoints, activeCategory, searchKeyword, sortBy, sortOrder, getSearchMatches]);
 
   const filteredFileCount = filteredPoints.reduce((sum, p) => sum + (getPointFileCount(p) || getFilesForPoint(p, todayStr).length), 0);
+  const visibleAuditLogs = useMemo(() => {
+    if (auditFilter === 'all') return auditLogs;
+    return auditLogs.filter((log) => log.entityType === auditFilter);
+  }, [auditFilter, auditLogs]);
 
   // ---- Persistence ----
   const saveKPs = React.useCallback(async (pts) => {
@@ -638,14 +711,40 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     } finally { setIsLoading(false); }
   }, [defaultData, profName, sectName, today]);
 
-  const saveSectionCategories = React.useCallback(async (cats) => {
+  const persistSectionCategories = React.useCallback(async (cats) => {
+    await saveSectionCategoryConfig({
+      profession: profName,
+      section: sectName,
+      categories: cats,
+    });
+  }, [profName, sectName]);
+
+  const loadAuditLogs = React.useCallback(async () => {
+    setAuditError('');
+    if (!isApiConfigured() || !getAuthToken()) {
+      setAuditLogs([]);
+      setAuditError('审计记录需要连接后端并登录后查看。');
+      return;
+    }
+    setAuditLoading(true);
     try {
-      const j = JSON.stringify(cats);
-      const dn = typeof department === 'string' ? department : department.name;
-      if (Platform.OS === 'web') { try { localStorage.setItem(`sectionCategories_${dn}`, j); } catch(e){} }
-      else { if (AsyncStorage) { try { await AsyncStorage.setItem(`sectionCategories_${dn}`, j); } catch(e){} } }
-    } catch(e) {}
-  }, [department]);
+      const data = await AuditLogAPI.getLogs({
+        section: sectName,
+        limit: 80,
+      });
+      setAuditLogs(Array.isArray(data?.auditLogs) ? data.auditLogs : []);
+    } catch (error) {
+      setAuditLogs([]);
+      setAuditError(error?.message || '读取操作记录失败');
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [sectName]);
+
+  const openAuditLog = React.useCallback(() => {
+    setShowAuditLog(true);
+    loadAuditLogs();
+  }, [loadAuditLogs]);
 
   useEffect(() => { loadKPs(); }, [loadKPs]);
   useEffect(() => {
@@ -653,11 +752,11 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     const loadCategories = async () => {
       setCategoriesReady(false);
       try {
-        let jv = null;
-        const dn = typeof department === 'string' ? department : department.name;
-        if (Platform.OS === 'web') { try { jv = localStorage.getItem(`sectionCategories_${dn}`); } catch(e) { jv = null; } }
-        else { if (AsyncStorage) { try { jv = await AsyncStorage.getItem(`sectionCategories_${dn}`); } catch(e) { jv = null; } } }
-        const stored = jv ? JSON.parse(jv) : [];
+        const stored = await loadSectionCategoryConfig({
+          profession: profName,
+          section: sectName,
+          fallback: [],
+        });
         if (alive) setSectionCategories(buildCategoryConfig(knowledgePoints, stored));
       } catch(e) {
         if (alive) setSectionCategories(buildCategoryConfig(knowledgePoints));
@@ -667,15 +766,15 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     };
     loadCategories();
     return () => { alive = false; };
-  }, [department]);
+  }, [profName, sectName]);
   useEffect(() => {
     if (!categoriesReady) return;
     const merged = buildCategoryConfig(knowledgePoints, sectionCategories);
     if (!sameCategoryConfig(merged, sectionCategories)) setSectionCategories(merged);
   }, [knowledgePoints, categoriesReady, sectionCategories]);
   useEffect(() => {
-    if (categoriesReady) saveSectionCategories(sectionCategories);
-  }, [sectionCategories, categoriesReady, saveSectionCategories]);
+    if (categoriesReady) persistSectionCategories(sectionCategories);
+  }, [sectionCategories, categoriesReady, persistSectionCategories]);
   useEffect(() => { if (Platform.OS==='web') return; const sub = BackHandler.addEventListener('hardwareBackPress', () => { onBack?.(); return true; }); return () => sub.remove(); }, [onBack]);
 
   const updateKPs = React.useCallback((np) => {
@@ -781,24 +880,50 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
     setFocusedGroupField(null);
   };
 
+  const openImportPanel = React.useCallback(() => {
+    const firstTarget = uploadTargetPoints[0];
+    setImportExportMode('import');
+    setPendingImportFiles([]);
+    setImportErrors([]);
+    setImportStatus(null);
+    setImportProgress(0);
+    setUploadTargetMode(firstTarget ? 'existing' : 'new');
+    setUploadTargetPointId(firstTarget ? String(firstTarget.id) : '');
+    setUploadFolderName(`上传资料 ${today}`);
+    setShowImportExportModal(true);
+  }, [today, uploadTargetPoints]);
+
   useEffect(() => {
     if (!launchIntent?.id || consumedLaunchIntentRef.current === launchIntent.id) return;
     consumedLaunchIntentRef.current = launchIntent.id;
-    if (launchIntent.type !== 'create-group') return;
-
-    if (!canCreateGroup) {
-      Alert.alert('权限不足', '当前账号没有在本科室新建文件夹的权限。');
-      return;
-    }
-
     setSearchQuery('');
     setSearchKeyword('');
     setSelectedPoints([]);
     setIsBatchMode(false);
     setShowManageMenu(false);
     setGroupActionPoint(null);
-    setTimeout(() => openGroupForm('create'), 80);
-  }, [launchIntent?.id, launchIntent?.type, canCreateGroup]);
+
+    if (launchIntent.type === 'create-group') {
+      if (!canCreateGroup) {
+        Alert.alert('权限不足', '当前账号没有在本科室新建文件夹的权限。');
+        return;
+      }
+      setTimeout(() => openGroupForm('create'), 80);
+      return;
+    }
+
+    if (launchIntent.type === 'import-files') {
+      if (canUploadFiles && (canCreateGroup || uploadTargetPoints.length > 0)) {
+        setTimeout(openImportPanel, 80);
+        return;
+      }
+      if (canUploadFiles) {
+        Alert.alert('请选择文件夹', '当前账号可上传文件，但不能新建文件夹。请先由管理员创建文件夹。');
+        return;
+      }
+      Alert.alert('权限不足', '当前账号没有在本科室上传资料的权限。');
+    }
+  }, [launchIntent?.id, launchIntent?.type, canCreateGroup, canUploadFiles, openImportPanel, uploadTargetPoints.length]);
 
   const saveGroupForm = async () => {
     Keyboard.dismiss();
@@ -1017,8 +1142,9 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
       openGroupForm('create');setTimeout(()=>setSelectedTool(null),2000);return;
     }
     if(tool==='import'){
-      if (!canImportFiles) { Alert.alert('权限不足', '当前账号需要同时具备新建文件夹和上传文件权限。'); return; }
-      setImportExportMode('import');setPendingImportFiles([]);setImportErrors([]);setShowImportExportModal(true);setTimeout(()=>setSelectedTool(null),2000);return;
+      if (!canUploadFiles) { Alert.alert('权限不足', '当前账号没有在本科室上传资料的权限。'); return; }
+      if (!canCreateGroup && uploadTargetPoints.length === 0) { Alert.alert('请选择文件夹', '当前账号可上传文件，但不能新建文件夹。请先由管理员创建文件夹。'); return; }
+      openImportPanel();setTimeout(()=>setSelectedTool(null),2000);return;
     }
     if(tool==='chart'){setShowVisualization(true);setTimeout(()=>setSelectedTool(null),2000);}
   };
@@ -1161,16 +1287,25 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
   };
   const importFiles = async () => {
     if(pendingImportFiles.length===0){Alert.alert('请选择文件','可一次选择多个 PDF、Word、Markdown、CSV 或 Excel 文件');return;}
-    if(!canImportFiles){Alert.alert('权限不足','当前账号需要同时具备新建文件夹和上传文件权限。');return;}
-    setImportStatus('processing'); setImportProgress(12);
+    if(!canUploadFiles){Alert.alert('权限不足','当前账号没有在本科室上传资料的权限。');return;}
+    const isExistingTarget = uploadTargetMode === 'existing';
+    if(!isExistingTarget && !canCreateGroup){Alert.alert('权限不足','当前账号不能新建文件夹，请选择已有文件夹后再上传。');return;}
+    if (isExistingTarget && !selectedUploadTargetPoint) {
+      Alert.alert('请选择文件夹', '请选择一个已有文件夹，或切换为新建文件夹后再上传。');
+      return;
+    }
+    setImportStatus(canUseRemoteFiles() ? 'uploading' : 'processing'); setImportProgress(12);
     const importedAt = new Date().toISOString().split('T')[0];
     const category = selectedBookmarkCat || SYSTEM_CATEGORY;
+    const targetName = isExistingTarget
+      ? selectedUploadTargetPoint.name
+      : normalizeText(uploadFolderName, `上传资料 ${importedAt}`);
     const basePoint = {
       id: Date.now(),
-      name: `导入文件 ${importedAt}`,
-      description: `一次导入 ${pendingImportFiles.length} 个文件`,
+      name: targetName,
+      description: `一次上传 ${pendingImportFiles.length} 个文件`,
       category,
-      tags: ['导入文件'],
+      tags: ['上传资料'],
       fileCount: pendingImportFiles.length,
       icon: 'folder-upload-outline',
       profession: profName,
@@ -1183,10 +1318,12 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
 
     try {
       if (canUseRemoteFiles()) {
-        const savedPoint = await createSectionKnowledgePoint(basePoint, {
-          profession: profName,
-          section: sectName,
-        });
+        const savedPoint = isExistingTarget
+          ? selectedUploadTargetPoint
+          : await createSectionKnowledgePoint(basePoint, {
+              profession: profName,
+              section: sectName,
+            });
         const uploadedFiles = [];
         const failedFiles = [];
 
@@ -1196,7 +1333,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             const result = await FileAPI.uploadFile(asset, {
               knowledgePointId: savedPoint.id,
               visibility: savedPoint.visibility || 'department',
-              tags: ['导入文件'],
+              tags: ['上传资料'],
             });
             if (result?.file) uploadedFiles.push(normalizeRemoteSearchFile(result.file));
           } catch (error) {
@@ -1206,40 +1343,55 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
         }
 
         if (uploadedFiles.length === 0 && failedFiles.length > 0) {
-          if (savedPoint?.remote) {
+          if (!isExistingTarget && savedPoint?.remote) {
             await deleteSectionKnowledgePoint(savedPoint).catch(() => {});
           }
           throw new Error(`文件上传失败：${failedFiles.join('、')}`);
         }
 
+        const currentFiles = Array.isArray(savedPoint.files) ? savedPoint.files : [];
         const nextPoint = {
           ...savedPoint,
-          files: uploadedFiles,
-          fileCount: uploadedFiles.length,
+          files: [...currentFiles, ...uploadedFiles],
+          fileCount: (Number(savedPoint.fileCount ?? currentFiles.length) || 0) + uploadedFiles.length,
           updatedAt: new Date().toISOString(),
         };
-        updateKPs(prev => [nextPoint, ...prev.filter((item) => String(item.id) !== String(nextPoint.id))]);
+        const persistedPoint = await updateSectionKnowledgePoint(nextPoint).catch(() => nextPoint);
+        updateKPs(prev => isExistingTarget
+          ? prev.map((item) => String(item.id) === String(persistedPoint.id) ? persistedPoint : item)
+          : [persistedPoint, ...prev.filter((item) => String(item.id) !== String(persistedPoint.id))]
+        );
         setImportProgress(100);
         setImportStatus('completed');
         setPendingImportFiles([]);
         setTimeout(() => {
           const suffix = failedFiles.length ? `，${failedFiles.length} 个文件失败` : '';
-          Alert.alert('导入完成', `已将 ${uploadedFiles.length} 个文件上传到「${getCategoryLabel(category)}」${suffix}`);
+          Alert.alert('上传完成', `已将 ${uploadedFiles.length} 个文件上传到「${persistedPoint.name}」${suffix}`);
           setShowImportExportModal(false);
         }, 650);
         return;
       }
 
-      const np = {
-        ...basePoint,
-        files: pendingImportFiles.map((f,i)=>({id:Date.now()+i+1,name:f.name,type:f.mimeType||f.type||'file',size:formatFileSize(f.size||0),uri:f.uri,sourceFile:Platform.OS==='web'?f.file:undefined,date:importedAt})),
-      };
-      updateKPs(prev=>[np,...prev]); setImportProgress(100); setImportStatus('completed');
+      const localFiles = pendingImportFiles.map((f,i)=>({id:`${isExistingTarget ? selectedUploadTargetPoint.id : basePoint.id}-file-${Date.now()}-${i}`,name:f.name,type:f.mimeType||f.type||'file',size:formatFileSize(f.size||0),uri:f.uri,sourceFile:Platform.OS==='web'?f.file:undefined,date:importedAt}));
+      const np = isExistingTarget
+        ? {
+            ...selectedUploadTargetPoint,
+            files: [...(Array.isArray(selectedUploadTargetPoint.files) ? selectedUploadTargetPoint.files : []), ...localFiles],
+            fileCount: (Number(selectedUploadTargetPoint.fileCount ?? selectedUploadTargetPoint.files?.length ?? 0) || 0) + localFiles.length,
+            updatedAt: importedAt,
+          }
+        : {
+            ...basePoint,
+            files: localFiles,
+            fileCount: localFiles.length,
+          };
+      StorageManager.saveFilesForKnowledgePoint(np.id, np.files);
+      updateKPs(prev=>isExistingTarget ? prev.map((point) => String(point.id) === String(np.id) ? np : point) : [np,...prev]); setImportProgress(100); setImportStatus('completed');
       setPendingImportFiles([]);
-      setTimeout(()=>{Alert.alert('导入完成',`已将 ${pendingImportFiles.length} 个文件加入「${getCategoryLabel(category)}」`);setShowImportExportModal(false);},650);
+      setTimeout(()=>{Alert.alert('上传完成',`已将 ${localFiles.length} 个文件加入「${np.name}」`);setShowImportExportModal(false);},650);
     } catch (error) {
       setImportStatus('error');
-      setImportErrors([error?.message || '导入失败，请稍后重试']);
+      setImportErrors([error?.message || '上传失败，请稍后重试']);
     }
   };
   const handleImportFolder = () => {
@@ -1254,8 +1406,8 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
         if(fm.size===0){Alert.alert('提示','未找到有效的文件夹');setImportStatus(null);return;}
         setImportProgress(60);
         const remoteImport = canUseRemoteFiles();
-        const modeText = remoteImport ? '增量导入（后端安全模式）' : (importMode==='incremental'?'增量导入':'全量导入（将覆盖现有数据）');
-        if(!window.confirm(`确认导入\n\n文件夹数量：${fm.size} 个\n总文件数：${files.length} 个\n导入模式：${modeText}\n\n是否继续？`)){setImportStatus(null);return;}
+        const modeText = remoteImport ? '增量上传（后端安全模式）' : (importMode==='incremental'?'增量上传':'全量上传（将覆盖现有数据）');
+        if(!window.confirm(`确认上传\n\n文件夹数量：${fm.size} 个\n总文件数：${files.length} 个\n上传模式：${modeText}\n\n是否继续？`)){setImportStatus(null);return;}
         const category = selectedBookmarkCat || SYSTEM_CATEGORY;
         if (remoteImport) {
           setImportStatus('uploading');
@@ -1268,9 +1420,9 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             const basePoint = {
               id: Date.now() + processedCount,
               name: folderName,
-              description: `从文件夹 ${folderName} 导入的资料`,
+              description: `从文件夹 ${folderName} 上传的资料`,
               category,
-              tags: ['导入', '文件夹'],
+              tags: ['上传', '文件夹'],
               fileCount: folderFiles.length,
               icon: folderFiles.length > 1 ? 'folder-upload-outline' : 'file-document-outline',
               department: sectName,
@@ -1293,7 +1445,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                   const result = await FileAPI.uploadFile(file, {
                     knowledgePointId: savedPoint.id,
                     visibility: savedPoint.visibility || 'department',
-                    tags: ['导入', '文件夹'],
+                    tags: ['上传', '文件夹'],
                   });
                   if (result?.file) {
                     uploadedFiles.push(normalizeRemoteSearchFile(result.file));
@@ -1325,21 +1477,21 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
             }
           }
 
-          if (createdPoints.length === 0) throw new Error(`文件夹导入失败：${failedFolders.join('、') || '没有文件上传成功'}`);
+          if (createdPoints.length === 0) throw new Error(`文件夹上传失败：${failedFolders.join('、') || '没有文件上传成功'}`);
           updateKPs(prev => [...createdPoints, ...prev.filter((item) => !createdPoints.some((point) => String(point.id) === String(item.id)))]);
           setImportProgress(100); setImportStatus('completed');
-          setTimeout(()=>{Alert.alert('成功',`已导入 ${createdPoints.length} 个文件夹、${uploadedCount} 个文件${failedFolders.length?`，${failedFolders.length} 个文件夹失败`:''}`);setImportStatus(null);setImportProgress(0);setShowImportExportModal(false);},500);
+          setTimeout(()=>{Alert.alert('上传完成',`已上传 ${createdPoints.length} 个文件夹、${uploadedCount} 个文件${failedFolders.length?`，${failedFolders.length} 个文件夹失败`:''}`);setImportStatus(null);setImportProgress(0);setShowImportExportModal(false);},500);
           return;
         }
 
         setImportProgress(90);
         const fkps = []; let idx=0;
-        fm.forEach((fl,fn)=>{fkps.push({id:Date.now()+idx,name:fn,description:`从文件夹 ${fn} 导入的资料`,category,tags:['导入','文件夹'],fileCount:fl.length,icon:fl.length>1?'folder':'file-document',department,profession:profName,section:'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),files:fl.map((f,fi)=>({id:Date.now()+idx*1000+fi,name:f.name,type:f.type.split('/')[1]||'file',size:formatFileSize(f.size),date:today}))});idx++;});
+        fm.forEach((fl,fn)=>{fkps.push({id:Date.now()+idx,name:fn,description:`从文件夹 ${fn} 上传的资料`,category,tags:['上传','文件夹'],fileCount:fl.length,icon:fl.length>1?'folder':'file-document',department,profession:profName,section:'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),files:fl.map((f,fi)=>({id:Date.now()+idx*1000+fi,name:f.name,type:f.type.split('/')[1]||'file',size:formatFileSize(f.size),date:today}))});idx++;});
         updateKPs(prev=>importMode==='full'?fkps:[...prev,...fkps]);
         fkps.forEach(p=>{if(p.files?.length)StorageManager.saveFilesForKnowledgePoint(p.id,p.files);});
         setImportProgress(100); setImportStatus('completed');
-        setTimeout(()=>{Alert.alert('成功',`成功导入 ${fm.size} 个文件夹到「${getCategoryLabel(category)}」！`);setImportStatus(null);setImportProgress(0);},500);
-      } catch(er){setImportStatus('error');Alert.alert('错误',`导入失败：${er.message}`);setImportStatus(null);}
+        setTimeout(()=>{Alert.alert('上传完成',`已上传 ${fm.size} 个文件夹到「${getCategoryLabel(category)}」。`);setImportStatus(null);setImportProgress(0);},500);
+      } catch(er){setImportStatus('error');Alert.alert('错误',`上传失败：${er.message}`);setImportStatus(null);}
     };
     fi.click();
   };
@@ -1403,14 +1555,11 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
 
   const vfl = vw >= 720 ? 4 : 3;
   const isSearching = !!searchKeyword.trim();
-  const selectedBookmarkCat = activeCategory || bookmarkCats[activeBookmarkIndex] || bookmarkCats[0] || SYSTEM_CATEGORY;
-  const selectedBookmarkMeta = getSectionCatMeta(selectedBookmarkCat);
-  const selectedBookmarkLabel = getCategoryLabel(selectedBookmarkCat);
   const bookmarkTrackY = Animated.multiply(bookmarkScrollY, -1);
 
   const manageActions = [
     canCreateGroup ? { id:'add', title:'新建文件夹', caption:`添加到「${selectedBookmarkLabel}」`, icon:'folder-plus-outline' } : null,
-    canImportFiles ? { id:'import', title:'导入为文件夹', caption:`加入「${selectedBookmarkLabel}」`, icon:'folder-upload-outline' } : null,
+    canUploadFiles ? { id:'import', title:'上传资料', caption:canCreateGroup ? `上传到「${selectedBookmarkLabel}」文件夹` : '上传到已有文件夹', icon:'folder-upload-outline' } : null,
   ].filter(Boolean);
 
   const sortLabel = sortBy === 'name' ? '名称' : sortBy === 'recent' ? '最近' : '文件';
@@ -1633,6 +1782,10 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                       <Text style={s.shManageText}>管理</Text>
                     </TouchableOpacity>
                   )}
+                  <TouchableOpacity style={s.shAuditBtn} onPress={openAuditLog} activeOpacity={0.72}>
+                    <MaterialCommunityIcons name="history" size={13} color={colors.textSecondary} />
+                    <Text style={s.shAuditText}>记录</Text>
+                  </TouchableOpacity>
                   <TouchableOpacity style={s.shSortBtn} onPress={cycleSort} activeOpacity={0.72}>
                     <MaterialCommunityIcons name="sort-variant" size={13} color={colors.textSecondary} />
                     <Text style={s.shSortText}>{sortLabel}</Text>
@@ -1693,7 +1846,7 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                     const pc = p.color || colors.primary;
                     const searchMatches = isSearching ? getSearchMatches(p, searchKeyword) : [];
                     return(
-	                    <TouchableOpacity key={p.id} style={[s.card,{borderColor:isPSel(p.id)?pc:colors.borderSoft}]} activeOpacity={0.78} onPress={()=>{if(isBatchMode)togglePSel(p.id);else onKnowledgePointPress?.(p,handleUpdateKP,{department,profession});}} onLongPress={()=>{if(canBatchManageGroups&&!isBatchMode){toggleBM();togglePSel(p.id);}}}>
+	                    <TouchableOpacity key={p.id} style={[s.card,{borderColor:isPSel(p.id)?pc:colors.borderSoft}]} activeOpacity={0.78} onPress={()=>{if(isBatchMode)togglePSel(p.id);else onKnowledgePointPress?.(p,handleUpdateKP,{department,profession,knowledgePoints,updateKnowledgePoints:updateKPs});}} onLongPress={()=>{if(canBatchManageGroups&&!isBatchMode){toggleBM();togglePSel(p.id);}}}>
 	                      <View style={s.cardRow}>
 	                        <Text style={s.cardName} numberOfLines={1}>{p.name}</Text>
 		                        {isBatchMode ? (
@@ -1751,8 +1904,8 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
 	                            </TouchableOpacity>
                             )}
 	                          {canImportFiles && (
-	                            <TouchableOpacity style={s.emSecondary} onPress={() => {setImportExportMode('import');setPendingImportFiles([]);setImportErrors([]);setShowImportExportModal(true);}} activeOpacity={0.78}>
-	                              <Text style={s.emSecondaryT}>导入为文件夹</Text>
+	                            <TouchableOpacity style={s.emSecondary} onPress={openImportPanel} activeOpacity={0.78}>
+                              <Text style={s.emSecondaryT}>上传资料</Text>
 	                            </TouchableOpacity>
                             )}
 	                        </View>
@@ -1819,6 +1972,90 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
                 </View>
               </View>
             </>
+          )}
+
+          {/* Audit log sheet */}
+          {showAuditLog && (
+            <Modal visible transparent animationType="fade" onRequestClose={()=>setShowAuditLog(false)}>
+              <View style={s.moBottom}>
+                <TouchableOpacity style={s.mmBack} activeOpacity={1} onPress={()=>setShowAuditLog(false)} />
+                <View style={[s.auditSheet,{paddingBottom:Math.max(insets.bottom+16,24)}]}>
+                  <View style={s.mmGrab} />
+                  <View style={s.auditHead}>
+                    <View style={s.auditHeadText}>
+                      <Text style={s.auditTitle}>操作记录</Text>
+                      <Text style={s.auditSubtitle}>当前科室最近资料变更</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[s.auditRefresh, auditLoading && s.auditRefreshDisabled]}
+                      onPress={loadAuditLogs}
+                      disabled={auditLoading}
+                      activeOpacity={0.72}
+                    >
+                      <MaterialCommunityIcons name={auditLoading ? 'loading' : 'refresh'} size={17} color={colors.primary} />
+                      <Text style={s.auditRefreshText}>{auditLoading ? '读取中' : '刷新'}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.mmClose} onPress={()=>setShowAuditLog(false)} activeOpacity={0.72}>
+                      <MaterialCommunityIcons name="close" size={20} color={colors.textSecondary} />
+                    </TouchableOpacity>
+                  </View>
+                  <View style={s.auditFilterRow}>
+                    {AUDIT_ENTITY_FILTERS.map((filter) => {
+                      const active = auditFilter === filter.id;
+                      return (
+                        <TouchableOpacity
+                          key={filter.id}
+                          style={[s.auditFilterChip, active && s.auditFilterChipActive]}
+                          onPress={()=>setAuditFilter(filter.id)}
+                          activeOpacity={0.72}
+                        >
+                          <Text style={[s.auditFilterText, active && s.auditFilterTextActive]}>{filter.label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                  <ScrollView style={s.auditList} contentContainerStyle={s.auditListContent} showsVerticalScrollIndicator={false}>
+                    {auditLoading ? (
+                      <View style={s.auditState}>
+                        <ActivityIndicator size="small" color={colors.primary} />
+                        <Text style={s.auditStateText}>正在读取操作记录</Text>
+                      </View>
+                    ) : auditError ? (
+                      <View style={s.auditState}>
+                        <MaterialCommunityIcons name="cloud-alert-outline" size={24} color={colors.warning} />
+                        <Text style={s.auditStateText}>{auditError}</Text>
+                      </View>
+                    ) : visibleAuditLogs.length === 0 ? (
+                      <View style={s.auditState}>
+                        <MaterialCommunityIcons name="history" size={26} color={colors.textDisabled} />
+                        <Text style={s.auditStateText}>暂无操作记录</Text>
+                      </View>
+                    ) : (
+                      visibleAuditLogs.map((log) => {
+                        const tone = getAuditToneColor(log.action);
+                        return (
+                          <View key={log.id || `${log.action}-${log.createdAt}`} style={s.auditRow}>
+                            <View style={s.auditTimeline}>
+                              <View style={[s.auditDot,{backgroundColor:tone}]} />
+                            </View>
+                            <View style={s.auditBody}>
+                              <View style={s.auditRowTop}>
+                                <Text style={[s.auditAction,{color:tone}]} numberOfLines={1}>{getAuditActionLabel(log.action)}</Text>
+                                <Text style={s.auditTime}>{formatAuditTime(log.createdAt)}</Text>
+                              </View>
+                              <Text style={s.auditSummary} numberOfLines={2}>{log.summary || log.entityName || '资料库操作'}</Text>
+                              <Text style={s.auditMeta} numberOfLines={1}>
+                                {(log.userName || '未知用户')} · {log.entityName || log.entityId || '未命名对象'}
+                              </Text>
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </ScrollView>
+                </View>
+              </View>
+            </Modal>
           )}
         </View>
       )}
@@ -2150,18 +2387,73 @@ const SectionRoomPage = ({ profession, department, userDepartment, userSection, 
       <Modal visible={showImportExportModal} transparent animationType="fade" onRequestClose={()=>setShowImportExportModal(false)}>
         <View style={s.mo}>
           <View style={s.ms}>
-            <View style={s.msHead}><Text style={s.msT}>{importExportMode==='import'?`导入为文件夹 · ${selectedBookmarkLabel}`:'打包导出'}</Text><TouchableOpacity onPress={()=>setShowImportExportModal(false)}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity></View>
+            <View style={s.msHead}><Text style={s.msT}>{importExportMode==='import'?`上传资料 · ${selectedBookmarkLabel}`:'打包导出'}</Text><TouchableOpacity onPress={()=>setShowImportExportModal(false)}><MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} /></TouchableOpacity></View>
             {importExportMode==='import'?(
               <ScrollView style={s.msScroll} contentContainerStyle={s.msScrollIn} showsVerticalScrollIndicator={false}>
-                <View style={s.capNote}><MaterialCommunityIcons name="cellphone-check" size={22} color={colors.primary} /><View style={s.capNoteTxt}><Text style={s.capNoteTi}>手机端支持批量选择文件</Text><Text style={s.capNoteTx}>可一次选择多个文件并生成一个文件夹，默认加入「{selectedBookmarkLabel}」。受系统限制，整文件夹导入仅在电脑端提供。</Text></View></View>
+                <View style={s.capNote}><MaterialCommunityIcons name="cellphone-check" size={22} color={colors.primary} /><View style={s.capNoteTxt}><Text style={s.capNoteTi}>手机端支持批量选择文件</Text><Text style={s.capNoteTx}>可一次选择多个文件，上传到已有文件夹或新建文件夹。受系统限制，整文件夹上传仅在电脑端提供。</Text></View></View>
+                <View style={s.optGrp}>
+                  <Text style={s.optLbl}>上传位置</Text>
+                  <View style={s.uploadTargetSwitch}>
+                    <TouchableOpacity
+                      style={[s.uploadTargetTab, uploadTargetMode==='existing'&&s.uploadTargetTabActive, uploadTargetPoints.length===0&&s.uploadTargetTabDisabled]}
+                      activeOpacity={0.76}
+                      disabled={uploadTargetPoints.length===0}
+                      onPress={()=>setUploadTargetMode('existing')}
+                    >
+                      <Text style={[s.uploadTargetTabText, uploadTargetMode==='existing'&&s.uploadTargetTabTextActive]}>已有文件夹</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[s.uploadTargetTab, uploadTargetMode==='new'&&s.uploadTargetTabActive, !canCreateGroup&&s.uploadTargetTabDisabled]}
+                      activeOpacity={0.76}
+                      disabled={!canCreateGroup}
+                      onPress={()=>setUploadTargetMode('new')}
+                    >
+                      <Text style={[s.uploadTargetTabText, uploadTargetMode==='new'&&s.uploadTargetTabTextActive]}>新建文件夹</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {uploadTargetMode==='existing' ? (
+                    uploadTargetPoints.length > 0 ? (
+                      <View style={s.uploadTargetList}>
+                        {uploadTargetPoints.map((point)=> {
+                          const active = String(uploadTargetPointId) === String(point.id);
+                          return (
+                            <TouchableOpacity key={point.id} style={[s.uploadTargetRow, active&&s.uploadTargetRowActive]} activeOpacity={0.74} onPress={()=>setUploadTargetPointId(String(point.id))}>
+                              <MaterialCommunityIcons name={active?'radiobox-marked':'radiobox-blank'} size={20} color={active?colors.primary:colors.textSecondary} />
+                              <View style={s.uploadTargetBody}>
+                                <Text style={[s.uploadTargetName, active&&s.uploadTargetNameActive]} numberOfLines={1}>{point.name}</Text>
+                                <Text style={s.uploadTargetMeta}>{getPointFileCount(point)} 个文件 · {point.updatedAt || todayStr}</Text>
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    ) : (
+                      <View style={s.uploadTargetEmpty}>
+                        <MaterialCommunityIcons name="folder-open-outline" size={18} color={colors.textSecondary} />
+                        <Text style={s.uploadTargetEmptyText}>当前书签暂无文件夹，请新建文件夹后上传。</Text>
+                      </View>
+                    )
+                  ) : (
+                    <View style={s.uploadNameBox}>
+                      <TextInput
+                        style={s.uploadNameInput}
+                        value={uploadFolderName}
+                        onChangeText={setUploadFolderName}
+                        placeholder={`上传资料 ${todayStr}`}
+                        placeholderTextColor={colors.textSecondary}
+                      />
+                      <Text style={s.uploadNameHint}>上传完成后会在「{selectedBookmarkLabel}」下生成这个文件夹。</Text>
+                    </View>
+                  )}
+                </View>
                 <View style={s.optGrp}><Text style={s.optLbl}>选择资料文件</Text>
                   <TouchableOpacity style={s.fuBtn} onPress={selectFiles}><MaterialCommunityIcons name="file-multiple-outline" size={28} color={colors.primary} /><Text style={[s.fuBtnT,{color:colors.primary}]}>选择多个文件</Text><Text style={s.fuBtnH}>PDF、Word、Markdown、CSV、Excel</Text></TouchableOpacity>
-                  {Platform.OS==='web'&&(<TouchableOpacity style={s.fdBtn} onPress={handleImportFolder}><MaterialCommunityIcons name="folder-upload-outline" size={20} color={colors.text} /><View style={s.fdBtnTxt}><Text style={s.fdBtnTi}>从整个文件夹导入</Text><Text style={s.fdBtnCap}>电脑端专用，保留文件夹分组</Text></View><MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} /></TouchableOpacity>)}
+                  {Platform.OS==='web'&&canImportFiles&&(<TouchableOpacity style={s.fdBtn} onPress={handleImportFolder}><MaterialCommunityIcons name="folder-upload-outline" size={20} color={colors.text} /><View style={s.fdBtnTxt}><Text style={s.fdBtnTi}>上传整个文件夹</Text><Text style={s.fdBtnCap}>电脑端专用，保留文件夹分组</Text></View><MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} /></TouchableOpacity>)}
                 </View>
                 {pendingImportFiles.length>0&&(<View style={s.sfPanel}><View style={s.sfHead}><Text style={s.optLbl}>已选择</Text><Text style={[s.sfCnt,{color:colors.primary}]}>{pendingImportFiles.length} 个文件</Text></View>{pendingImportFiles.slice(0,5).map((f,i)=>(<View key={`${f.name}-${i}`} style={s.sfRow}><MaterialCommunityIcons name="file-outline" size={18} color={colors.textSecondary} /><Text style={s.sfName} numberOfLines={1}>{f.name}</Text><Text style={s.sfSize}>{formatFileSize(f.size||0)}</Text></View>))}{pendingImportFiles.length>5&&<Text style={s.sfMore}>另有 {pendingImportFiles.length-5} 个文件</Text>}</View>)}
                 {importErrors.length>0&&(<View style={s.errSec}><View style={s.errHead}><MaterialCommunityIcons name="alert-circle" size={16} color={colors.error} /><Text style={s.errT}>部分文件未加入</Text></View>{importErrors.map((e,i)=><Text key={i} style={s.errTx}>{e}</Text>)}</View>)}
-                {importStatus&&(<View style={s.stSec}><View style={s.stHead}><Text style={s.stT}>{importStatus==='uploading'?'上传中...':importStatus==='validating'?'验证中...':importStatus==='processing'?'处理中...':importStatus==='completed'?'导入完成':'导入失败'}</Text><MaterialCommunityIcons name={importStatus==='uploading'?'cloud-upload':importStatus==='validating'?'check-circle':importStatus==='processing'?'cog':importStatus==='completed'?'check-circle':'alert-circle'} size={20} color={importStatus==='completed'?colors.success:importStatus==='error'?colors.error:colors.primary} /></View>{importProgress>0&&(<View style={s.progC}><View style={s.progB}><View style={[s.progF,{width:`${importProgress}%`,backgroundColor:importStatus==='error'?colors.error:colors.primary}]} /></View><Text style={[s.progT,importStatus==='error'&&{color:colors.error}]}>{importProgress}%</Text></View>)}</View>)}
-                <View style={s.msActs}><TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={()=>setShowImportExportModal(false)}><Text style={s.msBtnSecT}>取消</Text></TouchableOpacity><TouchableOpacity style={[s.msBtn,s.msBtnPri,{backgroundColor:pendingImportFiles.length>0?colors.primary:colors.border}]} disabled={pendingImportFiles.length===0||importStatus==='processing'} onPress={importFiles}><Text style={s.msBtnPriT}>{pendingImportFiles.length>0?`导入 ${pendingImportFiles.length} 个文件`:'请先选择文件'}</Text></TouchableOpacity></View>
+                {importStatus&&(<View style={s.stSec}><View style={s.stHead}><Text style={s.stT}>{importStatus==='uploading'?'上传中...':importStatus==='validating'?'验证中...':importStatus==='processing'?'处理中...':importStatus==='completed'?'上传完成':'上传失败'}</Text><MaterialCommunityIcons name={importStatus==='uploading'?'cloud-upload':importStatus==='validating'?'check-circle':importStatus==='processing'?'cog':importStatus==='completed'?'check-circle':'alert-circle'} size={20} color={importStatus==='completed'?colors.success:importStatus==='error'?colors.error:colors.primary} /></View>{importProgress>0&&(<View style={s.progC}><View style={s.progB}><View style={[s.progF,{width:`${importProgress}%`,backgroundColor:importStatus==='error'?colors.error:colors.primary}]} /></View><Text style={[s.progT,importStatus==='error'&&{color:colors.error}]}>{importProgress}%</Text></View>)}</View>)}
+                <View style={s.msActs}><TouchableOpacity style={[s.msBtn,s.msBtnSec]} onPress={()=>setShowImportExportModal(false)}><Text style={s.msBtnSecT}>取消</Text></TouchableOpacity><TouchableOpacity style={[s.msBtn,s.msBtnPri,{backgroundColor:pendingImportFiles.length>0?colors.primary:colors.border}]} disabled={pendingImportFiles.length===0||importStatus==='processing'} onPress={importFiles}><Text style={s.msBtnPriT}>{pendingImportFiles.length>0?`上传 ${pendingImportFiles.length} 个文件`:'请先选择文件'}</Text></TouchableOpacity></View>
               </ScrollView>
             ):(
               <ScrollView style={s.msScroll} contentContainerStyle={s.msScrollIn} showsVerticalScrollIndicator={false}>
@@ -2264,6 +2556,8 @@ const s = StyleSheet.create({
   shC:{fontSize:11,fontWeight:'700',color:colors.textSecondary,marginLeft:'auto',backgroundColor:colors.surfaceMuted,paddingHorizontal:7,paddingVertical:3,borderRadius:6},
   shManageBtn:{minHeight:28,flexDirection:'row',alignItems:'center',borderRadius:8,borderWidth:1,borderColor:colors.primarySoft,backgroundColor:colors.primary+'0F',paddingHorizontal:7,gap:3},
   shManageText:{fontSize:11,fontWeight:'800',color:colors.primary},
+  shAuditBtn:{minHeight:28,flexDirection:'row',alignItems:'center',borderRadius:8,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surface,paddingHorizontal:7,gap:3},
+  shAuditText:{fontSize:11,fontWeight:'700',color:colors.textSecondary},
   shSortBtn:{minHeight:28,flexDirection:'row',alignItems:'center',borderRadius:8,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surface,paddingHorizontal:7,gap:3},
   shSortText:{fontSize:11,fontWeight:'700',color:colors.textSecondary},
   syncNotice:{minHeight:58,flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:12,paddingVertical:10,borderRadius:10,borderWidth:1,borderColor:colors.warning+'33',backgroundColor:colors.warningSoft,marginBottom:12},
@@ -2342,6 +2636,33 @@ const s = StyleSheet.create({
   mmITxt:{flex:1},
   mmIT:{fontSize:13,fontWeight:'800',color:colors.text},
   mmICap:{fontSize:11,color:colors.textSecondary,marginTop:2},
+  // Audit log
+  auditSheet:{position:'absolute',left:0,right:0,bottom:0,maxHeight:'78%',backgroundColor:colors.surface,borderTopLeftRadius:18,borderTopRightRadius:18,borderWidth:1,borderColor:colors.border,paddingTop:8,paddingHorizontal:16,zIndex:21,...shadows.strong},
+  auditHead:{flexDirection:'row',alignItems:'center',gap:10,marginBottom:12},
+  auditHeadText:{flex:1,minWidth:0},
+  auditTitle:{fontSize:18,fontWeight:'800',color:colors.text},
+  auditSubtitle:{marginTop:3,fontSize:12,fontWeight:'600',color:colors.textSecondary},
+  auditRefresh:{minHeight:34,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,paddingHorizontal:10,borderRadius:10,backgroundColor:colors.primary+'0D',borderWidth:1,borderColor:colors.primarySoft},
+  auditRefreshDisabled:{opacity:0.55},
+  auditRefreshText:{fontSize:12,fontWeight:'800',color:colors.primary},
+  auditFilterRow:{flexDirection:'row',gap:8,marginBottom:10},
+  auditFilterChip:{minHeight:30,alignItems:'center',justifyContent:'center',paddingHorizontal:12,borderRadius:15,backgroundColor:colors.surfaceSoft,borderWidth:1,borderColor:colors.borderSoft},
+  auditFilterChipActive:{backgroundColor:colors.primary+'12',borderColor:colors.primarySoft},
+  auditFilterText:{fontSize:12,fontWeight:'700',color:colors.textSecondary},
+  auditFilterTextActive:{color:colors.primary,fontWeight:'800'},
+  auditList:{maxHeight:430},
+  auditListContent:{paddingBottom:12},
+  auditState:{minHeight:160,alignItems:'center',justifyContent:'center',gap:10,paddingHorizontal:18},
+  auditStateText:{fontSize:13,fontWeight:'700',lineHeight:19,color:colors.textSecondary,textAlign:'center'},
+  auditRow:{flexDirection:'row',alignItems:'stretch',paddingVertical:10,borderBottomWidth:1,borderBottomColor:colors.borderSoft},
+  auditTimeline:{width:18,alignItems:'center',paddingTop:5},
+  auditDot:{width:8,height:8,borderRadius:4},
+  auditBody:{flex:1,minWidth:0,paddingLeft:7},
+  auditRowTop:{flexDirection:'row',alignItems:'center',gap:8},
+  auditAction:{fontSize:12,fontWeight:'900',flex:1},
+  auditTime:{fontSize:11,fontWeight:'700',color:colors.textSecondary},
+  auditSummary:{marginTop:4,fontSize:13,fontWeight:'800',lineHeight:18,color:colors.text},
+  auditMeta:{marginTop:4,fontSize:11,fontWeight:'600',color:colors.textSecondary},
   // Modal
   mo:{position:'absolute',top:0,left:0,right:0,bottom:0,backgroundColor:'rgba(0,0,0,0.5)',justifyContent:'center',alignItems:'center',zIndex:1000},
   moBottom:{position:'absolute',top:0,left:0,right:0,bottom:0,justifyContent:'flex-end',zIndex:1000},
@@ -2430,6 +2751,24 @@ const s = StyleSheet.create({
   // Option group
   optGrp:{marginBottom:24},
   optLbl:{fontSize:14,fontWeight:'600',color:colors.text,marginBottom:12},
+  uploadTargetSwitch:{flexDirection:'row',gap:8,marginBottom:10},
+  uploadTargetTab:{flex:1,minHeight:38,borderRadius:10,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surface,paddingHorizontal:10,alignItems:'center',justifyContent:'center'},
+  uploadTargetTabActive:{borderColor:colors.primary,backgroundColor:colors.primary+'12'},
+  uploadTargetTabDisabled:{opacity:0.45},
+  uploadTargetTabText:{fontSize:13,fontWeight:'700',color:colors.textSecondary},
+  uploadTargetTabTextActive:{color:colors.primary,fontWeight:'800'},
+  uploadTargetList:{borderWidth:1,borderColor:colors.border,borderRadius:10,backgroundColor:colors.white,overflow:'hidden'},
+  uploadTargetRow:{minHeight:58,flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:12,borderBottomWidth:1,borderBottomColor:colors.borderSoft},
+  uploadTargetRowActive:{backgroundColor:colors.primary+'08'},
+  uploadTargetBody:{flex:1,minWidth:0},
+  uploadTargetName:{fontSize:14,fontWeight:'700',color:colors.text},
+  uploadTargetNameActive:{color:colors.primary,fontWeight:'800'},
+  uploadTargetMeta:{marginTop:2,fontSize:12,color:colors.textSecondary},
+  uploadTargetEmpty:{minHeight:50,flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:12,borderRadius:10,borderWidth:1,borderColor:colors.borderSoft,backgroundColor:colors.surfaceSoft},
+  uploadTargetEmptyText:{flex:1,fontSize:12,lineHeight:18,color:colors.textSecondary},
+  uploadNameBox:{borderRadius:10,borderWidth:1,borderColor:colors.border,backgroundColor:colors.white,padding:12},
+  uploadNameInput:{minHeight:42,borderRadius:8,backgroundColor:colors.surfaceSoft,paddingHorizontal:12,fontSize:14,fontWeight:'700',color:colors.text},
+  uploadNameHint:{marginTop:8,fontSize:12,lineHeight:17,color:colors.textSecondary},
   // File upload
   fuBtn:{borderWidth:2,borderColor:colors.border,borderStyle:'dashed',borderRadius:8,padding:32,alignItems:'center',gap:12,backgroundColor:colors.surfaceSoft},
   fuBtnT:{fontSize:16,fontWeight:'500'},

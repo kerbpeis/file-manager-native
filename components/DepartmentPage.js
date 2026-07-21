@@ -30,6 +30,26 @@ const getFolderShapePath = (folderWidth, folderHeight) => {
   ].join(' ');
 };
 
+const getManageInsetPath = (folderWidth) => {
+  const radius = 24;
+  const tabRight = 148;
+  const bodyTop = 24;
+  const tabCurveEnd = tabRight + 48;
+  const rightCurveStart = folderWidth - radius;
+  const insetBottom = bodyTop + 8;
+
+  return [
+    `M ${tabRight} 0`,
+    `H ${rightCurveStart}`,
+    `C ${rightCurveStart + radius * 0.55} 0 ${folderWidth} ${radius * 0.45} ${folderWidth} ${radius}`,
+    `V ${insetBottom}`,
+    `C ${folderWidth} ${bodyTop + 4} ${rightCurveStart + radius * 0.45} ${bodyTop} ${rightCurveStart} ${bodyTop}`,
+    `H ${tabCurveEnd}`,
+    `C ${tabRight + 20} ${bodyTop} ${tabRight + 22} 0 ${tabRight} 0`,
+    'Z',
+  ].join(' ');
+};
+
 const getPaperShapePath = (paperWidth, paperHeight) => {
   const rightSoftCut = Math.max(22, paperWidth * 0.22);
   const cutDrop = Math.max(16, paperHeight * 0.36);
@@ -464,6 +484,8 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
                 const folderBackClipId = `department-folder-back-clip-${index}`;
                 const folderFrontClipId = `department-folder-front-clip-${index}`;
                 const folderFrontGradientId = `department-folder-front-gradient-${index}`;
+                const manageInsetGradientId = `department-manage-inset-gradient-${index}`;
+                const manageInsetPath = getManageInsetPath(folderSvgWidth);
                 const departmentManageable = department?.canManage === true
                   || Boolean(checkFilePermission?.(profession.name, department.name, 'manageSection'));
                 return (
@@ -518,6 +540,39 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
                           clipPath={`url(#${folderBackClipId})`}
                         />
                       </Svg>
+                      {departmentManageable ? (
+                        <Svg
+                          style={styles.departmentManageInsetSvg}
+                          pointerEvents="none"
+                          width="100%"
+                          height="100%"
+                          viewBox={`0 0 ${folderSvgWidth} ${folderSvgHeight}`}
+                          preserveAspectRatio="none"
+                        >
+                          <Defs>
+                            <SvgLinearGradient id={manageInsetGradientId} x1="0" y1="0" x2="0" y2="1">
+                              <Stop offset="0%" stopColor={colors.surfaceSoft} stopOpacity="0.98" />
+                              <Stop offset="100%" stopColor={colors.background} stopOpacity="0.92" />
+                            </SvgLinearGradient>
+                          </Defs>
+                          <Path
+                            d={manageInsetPath}
+                            fill={`url(#${manageInsetGradientId})`}
+                          />
+                          <Path
+                            d={manageInsetPath}
+                            fill={folderPalette.accent}
+                            fillOpacity={0.055}
+                          />
+                          <Path
+                            d={manageInsetPath}
+                            fill="none"
+                            stroke={folderPalette.accent}
+                            strokeOpacity={0.34}
+                            strokeWidth={1.25}
+                          />
+                        </Svg>
+                      ) : null}
                       <Svg
                         style={[styles.folderPaperSvg, !departmentManageable && styles.folderPaperSvgMuted]}
                         width="100%"
@@ -584,9 +639,22 @@ const DepartmentPage = ({ profession, onBack, onDepartmentPress, userDepartment,
                         />
                       </Svg>
                       {departmentManageable ? (
-                        <View style={[styles.departmentManageBadge, !isWide && styles.departmentManageBadgeMobile]}>
-                          <MaterialCommunityIcons name="shield-edit-outline" size={13} color={colors.primaryDark} />
-                          <Text numberOfLines={1} style={styles.departmentManageBadgeText}>可管理</Text>
+                        <View
+                          pointerEvents="none"
+                          style={[styles.departmentManageBadge, !isWide && styles.departmentManageBadgeMobile]}
+                        >
+                          {['可', '管', '理'].map((manageGlyph) => (
+                            <Text
+                              key={manageGlyph}
+                              style={[
+                                styles.departmentManageBadgeGlyph,
+                                { color: folderPalette.gradient[1] },
+                                !isWide && styles.departmentManageBadgeGlyphMobile,
+                              ]}
+                            >
+                              {manageGlyph}
+                            </Text>
+                          ))}
                         </View>
                       ) : null}
                       <View style={styles.folderFooter}>
@@ -1057,6 +1125,14 @@ const styles = StyleSheet.create({
     bottom: 0,
     zIndex: 1,
   },
+  departmentManageInsetSvg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 4,
+  },
   folderPaperSvg: {
     position: 'absolute',
     top: 0,
@@ -1081,51 +1157,36 @@ const styles = StyleSheet.create({
   },
   departmentManageBadge: {
     position: 'absolute',
-    top: 10,
-    left: '42%',
+    top: 2,
+    left: '65%',
     zIndex: 12,
-    width: 80,
-    minHeight: 20,
+    width: '22%',
+    height: 18,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingLeft: 7,
-    paddingRight: 7,
-    borderTopLeftRadius: 10,
-    borderTopRightRadius: 12,
-    borderBottomLeftRadius: 11,
-    borderBottomRightRadius: 8,
-    backgroundColor: 'rgba(255,255,255,0.9)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.74)',
-    shadowColor: 'rgba(15,23,42,0.24)',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 5,
-    transform: [{ translateX: 0 }],
+    columnGap: 2,
   },
   departmentManageBadgeMobile: {
-    top: 4,
-    left: '42%',
-    width: 64,
-    minHeight: 18,
-    paddingLeft: 5,
-    paddingRight: 5,
-    borderTopLeftRadius: 9,
-    borderTopRightRadius: 11,
-    borderBottomLeftRadius: 10,
-    borderBottomRightRadius: 7,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.06,
-    shadowRadius: 4,
-    transform: [{ translateX: 0 }],
+    top: 2,
+    left: '64%',
+    width: '24%',
+    height: 17,
+    columnGap: 2,
   },
-  departmentManageBadgeText: {
-    marginLeft: 4,
+  departmentManageBadgeGlyph: {
     color: colors.primaryDark,
-    fontSize: typography.fontSize.tiny,
+    fontSize: 10,
     fontWeight: typography.fontWeight.extrabold,
-    lineHeight: 15,
+    lineHeight: 11,
+    includeFontPadding: false,
+    textAlign: 'center',
+    transform: [{ translateY: -2 }],
+  },
+  departmentManageBadgeGlyphMobile: {
+    fontSize: 9.5,
+    lineHeight: 10.5,
+    transform: [{ translateY: -3 }],
   },
   folderFooter: {
     minHeight: 42,
